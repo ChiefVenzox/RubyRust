@@ -849,9 +849,8 @@ impl VM {
                     let recv = self.stack[recv_idx];
                     if recv.tag() == TAG_OBJ {
                         let cid = self.objects[recv.payload_u32()].class_id;
-                        if let Some(Some(target_fid)) = module.classes[cid as usize]
-                            .vtable
-                            .get(method_sym as usize)
+                        if let Some(Some(target_fid)) =
+                            module.classes[cid as usize].vtable.get(method_sym as usize)
                         {
                             self.frames.push(CallFrame {
                                 func_id: func_id as u16,
@@ -880,8 +879,12 @@ impl VM {
                     }
 
                     let mname = module.method_names[method_sym as usize].as_str();
-                    let res =
-                        self.exec_builtin_method(mname, &mut sp, argc as usize, &module.class_names)?;
+                    let res = self.exec_builtin_method(
+                        mname,
+                        &mut sp,
+                        argc as usize,
+                        &module.class_names,
+                    )?;
                     self.stack[sp] = res;
                     sp += 1;
                 }
@@ -1089,7 +1092,10 @@ impl VM {
             let va = &self.arrays[a.payload_u32()];
             let vb = &self.arrays[b.payload_u32()];
             return va.len() == vb.len()
-                && va.iter().zip(vb.iter()).all(|(&x, &y)| self.vals_equal(x, y));
+                && va
+                    .iter()
+                    .zip(vb.iter())
+                    .all(|(&x, &y)| self.vals_equal(x, y));
         }
         false
     }
@@ -1131,7 +1137,8 @@ impl VM {
             }
             TAG_OBJ => {
                 let o = &self.objects[v.payload_u32()];
-                let fields: Vec<Value> = o.fields.iter().map(|&x| self.to_public_value(x)).collect();
+                let fields: Vec<Value> =
+                    o.fields.iter().map(|&x| self.to_public_value(x)).collect();
                 Value::Object(Rc::new(RefCell::new(ObjectInstance {
                     class_id: o.class_id,
                     fields,

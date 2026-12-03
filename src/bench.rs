@@ -72,14 +72,23 @@ pub fn run_benchmark_suite(paths: &[PathBuf], runs: usize) -> Result<SuiteReport
     let cache = BinaryCache::default_cache()?;
 
     println!();
-    println!("╔══════════════════════════════════════════════════════════════════════════════════════╗");
-    println!("║                    RubyRust Multi-Engine Real Benchmark Suite                        ║");
-    println!("╚══════════════════════════════════════════════════════════════════════════════════════╝");
+    println!(
+        "╔══════════════════════════════════════════════════════════════════════════════════════╗"
+    );
+    println!(
+        "║                    RubyRust Multi-Engine Real Benchmark Suite                        ║"
+    );
+    println!(
+        "╚══════════════════════════════════════════════════════════════════════════════════════╝"
+    );
     println!("  CPU      : {}", cpu_model);
     println!("  OS       : {}", os_info);
     println!("  Baseline : {}", ruby_version);
     println!("  Backend  : {}", rustc_version);
-    println!("  Samples  : 1 warmup + {} timed runs per engine (strict stdout parity check)", runs);
+    println!(
+        "  Samples  : 1 warmup + {} timed runs per engine (strict stdout parity check)",
+        runs
+    );
     println!();
 
     let mut files = Vec::new();
@@ -144,13 +153,7 @@ pub fn run_benchmark_suite(paths: &[PathBuf], runs: usize) -> Result<SuiteReport
 
     println!(
         "{:<26} {:>11} {:>11} {:>11} {:>9.2}x {:>10.2}x {:>8}",
-        "Geometric Mean",
-        "1.00x",
-        "—",
-        "—",
-        geomean_vm_speedup,
-        geomean_aot_speedup,
-        "100% OK"
+        "Geometric Mean", "1.00x", "—", "—", geomean_vm_speedup, geomean_aot_speedup, "100% OK"
     );
     println!();
 
@@ -240,7 +243,8 @@ fn bench_single_file(
     // 5. Measure `rubyrust exec <file>` cache-hit execution latency
     let (_, exec_cached_stats) = measure_cmd(&self_str, &["exec", &file_str], 3)?;
 
-    let verified_identical = cruby_out.trim() == vm_out.trim() && cruby_out.trim() == aot_out.trim();
+    let verified_identical =
+        cruby_out.trim() == vm_out.trim() && cruby_out.trim() == aot_out.trim();
     if !verified_identical {
         return Err(format!(
             "Output parity mismatch on {}!\n  CRuby : {:?}\n  RR-VM : {:?}\n  RR-AOT: {:?}",
@@ -341,11 +345,8 @@ fn measure_cmd(program: &str, args: &[&str], runs: usize) -> Result<(String, Sta
     let mean_ms = samples.iter().sum::<f64>() / samples.len() as f64;
     let min_ms = *sorted.first().unwrap();
     let max_ms = *sorted.last().unwrap();
-    let variance = samples
-        .iter()
-        .map(|x| (x - mean_ms).powi(2))
-        .sum::<f64>()
-        / samples.len() as f64;
+    let variance =
+        samples.iter().map(|x| (x - mean_ms).powi(2)).sum::<f64>() / samples.len() as f64;
     let stddev_ms = variance.sqrt();
 
     Ok((
@@ -414,8 +415,7 @@ fn run_simple_cmd(prog: &str, args: &[&str]) -> Option<String> {
 }
 
 fn pretty_title(stem: &str) -> String {
-    let trimmed = stem
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let trimmed = stem.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
     match trimmed {
         "fibonacci_recursive" => "Fibonacci(35) Recursive".to_string(),
         "mandelbrot_fractal" => "Mandelbrot 400x400".to_string(),
@@ -450,7 +450,10 @@ fn format_stats_json(st: &Stats) -> String {
 fn format_json(r: &SuiteReport) -> String {
     let mut out = String::new();
     out.push_str("{\n");
-    out.push_str(&format!("  \"cpu_model\": \"{}\",\n", json_esc(&r.cpu_model)));
+    out.push_str(&format!(
+        "  \"cpu_model\": \"{}\",\n",
+        json_esc(&r.cpu_model)
+    ));
     out.push_str(&format!("  \"os_info\": \"{}\",\n", json_esc(&r.os_info)));
     out.push_str(&format!(
         "  \"ruby_version\": \"{}\",\n",
@@ -508,7 +511,10 @@ fn format_json(r: &SuiteReport) -> String {
         ));
         out.push_str(&format!("      \"vm_speedup\": {:.4},\n", e.vm_speedup));
         out.push_str(&format!("      \"aot_speedup\": {:.4},\n", e.aot_speedup));
-        out.push_str(&format!("      \"cruby\": {},\n", format_stats_json(&e.cruby)));
+        out.push_str(&format!(
+            "      \"cruby\": {},\n",
+            format_stats_json(&e.cruby)
+        ));
         out.push_str(&format!("      \"vm\": {},\n", format_stats_json(&e.vm)));
         out.push_str(&format!("      \"aot\": {}\n", format_stats_json(&e.aot)));
         if i + 1 < r.entries.len() {

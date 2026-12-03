@@ -12,7 +12,7 @@
   <a href="https://github.com/ChiefVenzox/RubyRust/actions/workflows/ci.yml"><img src="https://github.com/ChiefVenzox/RubyRust/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <img src="https://img.shields.io/badge/rust-1.75%2B%20(zero%20deps)-F74C00?logo=rust" alt="Rust Zero Dependencies" />
   <img src="https://img.shields.io/badge/parity-CRuby%203.2%20verified-CC342D?logo=ruby" alt="CRuby Parity Verified" />
-  <img src="https://img.shields.io/badge/AOT%20GeoMean-24.18x%20faster%20(peak%2043.44x)-10B981" alt="24.18x AOT Speedup" />
+  <img src="https://img.shields.io/badge/AOT%20GeoMean-23.30x%20faster%20(peak%2046.18x)-10B981" alt="23.30x AOT Speedup" />
   <img src="https://img.shields.io/badge/unsafe%20blocks-0-brightgreen" alt="Zero Unsafe Rust" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </p>
@@ -21,8 +21,8 @@
 
 **RubyRust** (`rubyrust`) is a dual-engine Ruby execution and compilation toolchain written from scratch in **100% safe, zero-dependency Rust**. It runs standard `.rb` programs through two complementary execution engines verified bit-for-bit against **CRuby**:
 
-1. **`rubyrust run` — 64-Bit NaN-Boxed Register/Stack Bytecode VM**: Compiles Ruby source in memory to compact 3-address & immediate-fused bytecode and executes immediately with a **5.15 ms cold start** (**18.6x faster** startup than CRuby 3.2.3) and **1.16x geometric-mean speedup** across compute workloads with zero `rustc` wait time.
-2. **`rubyrust build` / `rubyrust exec` — Whole-Program Type-Specializing Native AOT Compiler**: Performs fixed-point static type inference across Ruby constants, functions, arrays, and classes, emitting unboxed safe Rust (`i64`, `f64`, `Cell<T>` object fields, `RrVec<T>`) compiled with `rustc -O3 -C target-cpu=native` and backed by a deterministic **FIPS 180-4 SHA-256 binary cache** (`.rubyrust-cache/`). Achieves a **24.18x geometric-mean speedup** (up to **43.44x faster**) and up to **6.4x lower peak resident memory (RSS)** than CRuby 3.2.3.
+1. **`rubyrust run` — 64-Bit NaN-Boxed Register/Stack Bytecode VM**: Compiles Ruby source in memory to compact 3-address & immediate-fused bytecode and executes immediately with a **4.20 ms cold start** (**21.8x faster** startup than CRuby 3.2.3) and **1.14x geometric-mean speedup** across compute workloads with zero `rustc` wait time.
+2. **`rubyrust build` / `rubyrust exec` — Whole-Program Type-Specializing Native AOT Compiler**: Performs fixed-point static type inference and per-alias-group bounds/nullability specialization across Ruby constants, functions, arrays, and classes, emitting unboxed safe Rust (`i64`, `f64`, `Option<T>`, `Cell<T>` object fields, `RrVec<T>`) compiled with `rustc -O3 -C target-cpu=native` and backed by a deterministic **FIPS 180-4 SHA-256 binary cache** (`.rubyrust-cache/`). Achieves a **23.30x geometric-mean speedup** (up to **46.18x faster**) and up to **6.4x lower peak resident memory (RSS)** than CRuby 3.2.3.
 
 ---
 
@@ -58,24 +58,24 @@ Every benchmark chart and animation in this repository is generated directly fro
 
 | Benchmark Workload | CRuby 3.2.3 (median) | RubyRust VM (median) | RubyRust AOT (median) | VM Speedup | AOT Speedup | CRuby Peak RSS | AOT Peak RSS | Verified `stdout` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 1,377.65 ms | 1,247.63 ms | **38.89 ms** | **1.10x** | **35.43x** | 20.5 MB | 9.2 MB | `fib(35) = 9227465` ✓ |
-| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,732.66 ms | 2,457.95 ms | **94.62 ms** | **1.11x** | **28.88x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 975.14 ms | 637.57 ms | **75.71 ms** | **1.53x** | **12.88x** | 58.6 MB | **9.1 MB** | `primes(<=5000000) = 348513` ✓ |
-| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 2,505.18 ms | 2,879.65 ms | **57.67 ms** | 0.87x | **43.44x** | 20.6 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 440.99 ms | 377.44 ms | **49.58 ms** | **1.17x** | **8.90x** | 22.5 MB | 9.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 660.56 ms | 510.63 ms | **16.82 ms** | **1.29x** | **39.27x** | 21.4 MB | 9.2 MB | `particles_ke = 2485841.4837` ✓ |
-| **Geometric Mean** | **1.00x** | — | — | **1.16x** | **24.18x** | **27.4 MB** *(avg)* | **9.2 MB** *(avg)* | **6/6 Match (100%)** |
+| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 1,340.70 ms | 1,196.16 ms | **46.42 ms** | **1.12x** | **28.88x** | 20.5 MB | 9.1 MB | `fib(35) = 9227465` ✓ |
+| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,688.27 ms | 2,395.74 ms | **87.54 ms** | **1.12x** | **30.71x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 910.78 ms | 619.53 ms | **72.32 ms** | **1.47x** | **12.59x** | 58.8 MB | **9.2 MB** | `primes(<=5000000) = 348513` ✓ |
+| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 2,458.68 ms | 2,792.04 ms | **53.24 ms** | 0.88x | **46.18x** | 20.5 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 445.71 ms | 407.34 ms | **53.29 ms** | **1.09x** | **8.36x** | 22.5 MB | 9.2 MB | `quicksort(250k) = 1074856771` ✓ |
+| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 645.96 ms | 528.02 ms | **17.44 ms** | **1.22x** | **37.05x** | 21.4 MB | 9.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **Geometric Mean** | **1.00x** | — | — | **1.14x** | **23.30x** | **27.4 MB** *(avg)* | **9.2 MB** *(avg)* | **6/6 Match (100%)** |
 
 #### Cold-Start, Build & SHA-256 Cache Telemetry
 
 | Execution Mode | Command | Median Wall Time | Peak RSS Memory | Notes |
 | :--- | :--- | ---: | ---: | :--- |
-| **CRuby 3.2.3 Cold Start** | `ruby script.rb` | 95.63 ms | 20.5 MB | Standard Ruby VM initialization |
-| **RubyRust Bytecode VM** | `rubyrust run script.rb` | **5.15 ms** | **9.2 MB** | **18.6x faster** startup, zero external build step |
-| **RubyRust Cached Native CLI** | `rubyrust exec script.rb` | **6.09 ms** | **9.2 MB** | SHA-256 cache hit in `.rubyrust-cache/` (cold `rustc -O3` build: ~380–898 ms once) |
-| **Standalone AOT Native Binary** | `./script` | **2.75 ms** | **9.1 MB** | **34.8x faster** startup, zero runtime dependencies |
+| **CRuby 3.2.3 Cold Start** | `ruby script.rb` | 91.44 ms | 20.5 MB | Standard Ruby VM initialization |
+| **RubyRust Bytecode VM** | `rubyrust run script.rb` | **4.20 ms** | **9.2 MB** | **21.8x faster** startup, zero external build step |
+| **RubyRust Cached Native CLI** | `rubyrust exec script.rb` | **5.71 ms** | **9.2 MB** | SHA-256 cache hit in `.rubyrust-cache/` (cold `rustc -O3` build: ~385–898 ms once) |
+| **Standalone AOT Native Binary** | `./script` | **2.75 ms** | **9.1 MB** | **33.3x faster** startup, zero runtime dependencies |
 
-> **Engineering Note on VM vs. AOT Trade-offs**: Notice that on `04_nbody_simulation.rb`, the interpreted Bytecode VM runs at `0.87x` of CRuby (`2,879.65 ms` vs `2,505.18 ms`) because `attr_accessor` getters and setters (`bi.vx`, `bi.vx = ...`) execute millions of distinct bytecode method frames per timestep, whereas CRuby 3.2 uses specialized inline ivar caches for `attr_accessor`. When compiled through `rubyrust build` (AOT), whole-program type inference specializes every `Body` coordinate and velocity field into zero-overhead `std::cell::Cell<f64>` slots and inlines every getter/setter into flat AVX2/FMA scalar registers—accelerating the exact same `.rb` file to **`57.67 ms` (`43.44x` faster than CRuby)**.
+> **Engineering Note on VM vs. AOT Trade-offs**: Notice that on `04_nbody_simulation.rb`, the interpreted Bytecode VM runs at `0.88x` of CRuby (`2,792.04 ms` vs `2,458.68 ms`) because `attr_accessor` getters and setters (`bi.vx`, `bi.vx = ...`) execute millions of distinct bytecode method frames per timestep, whereas CRuby 3.2 uses specialized inline ivar caches for `attr_accessor`. When compiled through `rubyrust build` (AOT), whole-program type inference specializes every `Body` coordinate and velocity field into zero-overhead `std::cell::Cell<f64>` slots and inlines every getter/setter into flat AVX2/FMA scalar registers—accelerating the exact same `.rb` file to **`53.24 ms` (`46.18x` faster than CRuby)**.
 
 ---
 

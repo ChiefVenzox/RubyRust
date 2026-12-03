@@ -1,5 +1,5 @@
 use crate::ast::*;
-use crate::types::{ClassSig, FnSig, Ty, TypeEnv};
+use crate::types::{logical_result_ty, ClassSig, FnSig, Ty, TypeEnv};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
 
@@ -115,12 +115,7 @@ impl<'a> RustCodegen<'a> {
         Ok(out)
     }
 
-    fn emit_class(
-        &self,
-        out: &mut String,
-        cls: &ClassDef,
-        csig: &ClassSig,
-    ) -> Result<(), String> {
+    fn emit_class(&self, out: &mut String, cls: &ClassDef, csig: &ClassSig) -> Result<(), String> {
         let sname = format!("RrClass_{}", sanitize(&cls.name));
         out.push_str(&format!("struct {} {{\n", sname));
         for fld in &cls.fields {
@@ -140,6 +135,15 @@ impl<'a> RustCodegen<'a> {
             }
         }
         out.push_str("}\n\n");
+
+        out.push_str(&format!(
+            "impl RubyDisplayElem for Rc<{}> {{\n    fn rb_inspect(&self) -> String {{ \"#<{}>\".to_string() }}\n}}\n",
+            sname, cls.name
+        ));
+        out.push_str(&format!(
+            "impl RubyObj for {} {{\n    fn rb_str(&self) -> String {{ \"#<{}>\".to_string() }}\n    fn rb_inspect(&self) -> String {{ \"#<{}>\".to_string() }}\n    fn rb_id(&self) -> usize {{ std::ptr::from_ref(self) as usize }}\n}}\n\n",
+            sname, cls.name, cls.name
+        ));
 
         out.push_str(&format!("impl {} {{\n", sname));
 
@@ -171,7 +175,11 @@ impl<'a> RustCodegen<'a> {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(&format!("p_{}: {}", sanitize(pname), rust_ty(&isig.params[i])));
+                out.push_str(&format!(
+                    "p_{}: {}",
+                    sanitize(pname),
+                    rust_ty(&isig.params[i])
+                ));
             }
         }
         out.push_str(") -> Rc<Self> {\n");
@@ -194,11 +202,14 @@ impl<'a> RustCodegen<'a> {
             let mname = method_ident(&m.name);
             out.push_str(&format!("    #[inline]\n    fn {}(self: &Rc<Self>", mname));
             for (i, (pname, _)) in m.params.iter().enumerate() {
-                out.push_str(&format!(", mut v_{}: {}", sanitize(pname), rust_ty(&msig.params[i])));
+                out.push_str(&format!(
+                    ", mut v_{}: {}",
+                    sanitize(pname),
+                    rust_ty(&msig.params[i])
+                ));
             }
             out.push_str(&format!(") -> {} {{\n", rust_ty(&msig.ret)));
 
-            // Pre-declare non-parameter local variables
             let param_set: HashSet<&str> = m.params.iter().map(|(p, _)| p.as_str()).collect();
             let mut local_keys: Vec<_> = msig.locals.keys().collect();
             local_keys.sort();
@@ -231,12 +242,7 @@ impl<'a> RustCodegen<'a> {
         Ok(())
     }
 
-    fn emit_function(
-        &self,
-        out: &mut String,
-        f: &FunctionDef,
-        fsig: &FnSig,
-    ) -> Result<(), String> {
+    fn emit_function(&self, out: &mut String, f: &FunctionDef, fsig: &FnSig) -> Result<(), String> {
         out.push_str(&format!("fn rb_fn_{}(", sanitize(&f.name)));
         for (i, (pname, _)) in f.params.iter().enumerate() {
             if i > 0 {
@@ -281,13 +287,11 @@ impl<'a> RustCodegen<'a> {
 
     fn emit_main(&self, out: &mut String) -> Result<(), String> {
         out.push_str("fn main() {\n");
-        out.push_str("    let __stdout = std::io::stdout();\n");
-        out.push_str("    let mut __out = std::io::BufWriter::new(__stdout.lock());\n");
-        out.push_str("    rb_script_main(&mut __out);\n");
-        out.push_str("    let _ = std::io::Write::flush(&mut __out);\n");
+        out.push_str("    rb_script_main();\n");
+        out.push_str("    rb_flush_stdout();\n");
         out.push_str("}\n\n");
 
-        out.push_str("fn rb_script_main<W: std::io::Write>(__out: &mut W) {\n");
+        out.push_str("fn rb_script_main() {\n");
         let mut local_keys: Vec<_> = self.env.top_locals.keys().collect();
         local_keys.sort();
         for lname in local_keys {
@@ -325,15 +329,9 @@ impl<'a> RustCodegen<'a> {
                     AssignTarget::Var(name) => {
                         if ctx.is_top_level && is_constant_name(name) {
                             if self.scalar_consts.contains_key(name) {
-                                // Already emitted as `const C_...`
                                 continue;
                             }
-                            let cty = self
-                                .env
-                                .constants
-                                .get(name)
-                                .cloned()
-                                .unwrap_or(Ty::Dynamic);
+                            let cty = self.env.constants.get(name).cloned().unwrap_or(Ty::Dynamic);
                             let rhs = self.emit_expr_coerced(value, &cty, ctx)?;
                             out.push_str(&format!(
                                 "{}C_{}.with(|c| *c.borrow_mut() = Some({}));\n",
@@ -379,9 +377,14 @@ impl<'a> RustCodegen<'a> {
                             _ => Ty::Dynamic,
                         };
                         let val_code = self.emit_expr_coerced(value, &elem_ty, ctx)?;
+                        let setter_call = match &elem_ty {
+                            Ty::Nullable(_) => "__arr.set_opt(__i, __v)",
+                            Ty::Dynamic => "__arr.set_dyn(__i, __v)",
+                            _ => "__arr.set(__i, __v)",
+                        };
                         out.push_str(&format!(
-                            "{}{{ let __arr = {}; let __i = {}; let __v = {}; __arr.set(__i, __v); }}\n",
-                            pad, obj_code, idx_code, val_code
+                            "{}{{ let __arr = {}; let __i = {}; let __v = {}; {}; }}\n",
+                            pad, obj_code, idx_code, val_code, setter_call
                         ));
                     }
                     AssignTarget::Field { object, field } => {
@@ -456,15 +459,13 @@ impl<'a> RustCodegen<'a> {
                         "{}for __r in ({}){range_op}({}) {{\n",
                         pad, s_code, e_code
                     ));
-                    if vty == Ty::Int {
-                        out.push_str(&format!("{}    v_{} = __r;\n", pad, sanitize(var)));
-                    } else {
-                        out.push_str(&format!(
-                            "{}    v_{} = RrVal::Int(__r);\n",
-                            pad,
-                            sanitize(var)
-                        ));
-                    }
+                    let coerced_r = coerce_code("__r", &Ty::Int, &vty);
+                    out.push_str(&format!(
+                        "{}    v_{} = {};\n",
+                        pad,
+                        sanitize(var),
+                        coerced_r
+                    ));
                     self.emit_stmts(out, body, ctx, indent + 1)?;
                     out.push_str(&format!("{}}}\n", pad));
                 }
@@ -474,15 +475,29 @@ impl<'a> RustCodegen<'a> {
                     collection,
                     body,
                 } => {
+                    let cty = self.env.expr_ty(collection, ctx.locals, ctx.current_class);
+                    let elem_ty = match cty {
+                        Ty::Array(inner) => *inner,
+                        _ => Ty::Dynamic,
+                    };
+                    let getter = match &elem_ty {
+                        Ty::Nullable(_) => "get_opt",
+                        Ty::Dynamic => "get_dyn",
+                        _ => "get",
+                    };
+                    let vty = ctx.locals.get(var).cloned().unwrap_or(elem_ty.clone());
+                    let item_expr =
+                        coerce_code(&format!("__coll.{}(__idx)", getter), &elem_ty, &vty);
                     let coll_code = self.emit_expr(collection, ctx)?;
                     out.push_str(&format!(
                         "{}{{ let __coll = {}; let __n = __coll.len(); for __idx in 0..__n {{\n",
                         pad, coll_code
                     ));
                     out.push_str(&format!(
-                        "{}    v_{} = __coll.get(__idx);\n",
+                        "{}    v_{} = {};\n",
                         pad,
-                        sanitize(var)
+                        sanitize(var),
+                        item_expr
                     ));
                     self.emit_stmts(out, body, ctx, indent + 1)?;
                     out.push_str(&format!("{}}} }}\n", pad));
@@ -537,69 +552,132 @@ impl<'a> RustCodegen<'a> {
     ) -> Result<(), String> {
         let newline = name != "print";
         let inspect = name == "p";
-        let target_writer = if ctx.is_top_level {
-            None
-        } else {
-            Some("std::io::stdout()")
-        };
 
         if args.is_empty() {
-            if newline {
-                if ctx.is_top_level {
-                    out.push_str(&format!("{}let _ = writeln!(__out);\n", pad));
-                } else {
-                    out.push_str(&format!("{}println!();\n", pad));
-                }
+            if name == "puts" {
+                out.push_str(&format!("{}rb_write_text(\"\", true);\n", pad));
             }
             return Ok(());
         }
 
+        // Evaluate all arguments BEFORE taking a mutable borrow of `RR_STDOUT`,
+        // preserving exact print ordering if an argument itself prints!
+        let mut rendered = Vec::with_capacity(args.len());
         for a in args {
             let aty = self.env.expr_ty(a, ctx.locals, ctx.current_class);
             let acode = self.emit_expr(a, ctx)?;
-            let disp = format_value_code(&acode, &aty, inspect);
-            match (&target_writer, newline) {
-                (None, true) => {
-                    out.push_str(&format!("{}let _ = writeln!(__out, \"{{}}\", {});\n", pad, disp));
+            rendered.push(format_value_code(&acode, &aty, inspect));
+        }
+
+        out.push_str(&format!(
+            "{}{{ let __rr_lines = [{}]; for __rr_line in &__rr_lines {{ rb_write_text(__rr_line, {}); }} }}\n",
+            pad,
+            rendered.join(", "),
+            newline
+        ));
+        Ok(())
+    }
+
+    fn emit_p_expr(&self, args: &[Expr], ctx: &EmitCtx) -> Result<String, String> {
+        match args.len() {
+            0 => Ok("()".to_string()),
+            1 => {
+                let aty = self.env.expr_ty(&args[0], ctx.locals, ctx.current_class);
+                let acode = self.emit_expr(&args[0], ctx)?;
+                let disp = format_value_code("__rr_p0_ref", &aty, true);
+                let clone_or_copy = if is_copy_ty(&aty) {
+                    "__rr_p0"
+                } else {
+                    "__rr_p0.clone()"
+                };
+                Ok(format!(
+                    "{{ let __rr_p0 = {}; let __rr_p0_ref = {}; let __rr_s = {}; rb_write_text(&__rr_s, true); __rr_p0 }}",
+                    acode, clone_or_copy, disp
+                ))
+            }
+            _ => {
+                let mut elem_ty = Ty::Unknown;
+                for a in args {
+                    elem_ty = elem_ty.unify(&self.env.expr_ty(a, ctx.locals, ctx.current_class));
                 }
-                (None, false) => {
-                    out.push_str(&format!("{}let _ = write!(__out, \"{{}}\", {});\n", pad, disp));
+                let elem_ty = elem_ty.finalize();
+                let mut binds = Vec::new();
+                let mut prints = Vec::new();
+                let mut vec_items = Vec::new();
+                for (i, a) in args.iter().enumerate() {
+                    let aty = self.env.expr_ty(a, ctx.locals, ctx.current_class);
+                    let ac = self.emit_expr(a, ctx)?;
+                    let vname = format!("__rr_p{}", i);
+                    binds.push(format!("let {} = {};", vname, ac));
+                    let ref_expr = if is_copy_ty(&aty) {
+                        vname.clone()
+                    } else {
+                        format!("{}.clone()", vname)
+                    };
+                    let disp = format_value_code(&ref_expr, &aty, true);
+                    prints.push(format!(
+                        "let __s{} = {}; rb_write_text(&__s{}, true);",
+                        i, disp, i
+                    ));
+                    vec_items.push(coerce_code(&vname, &aty, &elem_ty));
                 }
-                (Some(_), true) => {
-                    out.push_str(&format!("{}println!(\"{{}}\", {});\n", pad, disp));
-                }
-                (Some(_), false) => {
-                    out.push_str(&format!("{}print!(\"{{}}\", {});\n", pad, disp));
-                }
+                Ok(format!(
+                    "{{ {} {} RrVec::<{}>::from_vec(vec![{}]) }}",
+                    binds.join(" "),
+                    prints.join(" "),
+                    rust_ty(&elem_ty),
+                    vec_items.join(", ")
+                ))
             }
         }
-        Ok(())
     }
 
     fn emit_cond(&self, expr: &Expr, ctx: &EmitCtx) -> Result<String, String> {
         let ety = self.env.expr_ty(expr, ctx.locals, ctx.current_class);
         let code = self.emit_expr(expr, ctx)?;
-        match ety {
-            Ty::Bool => Ok(code),
-            Ty::Void => Ok(format!("{{ let _ = {}; false }}", code)),
-            Ty::Dynamic => Ok(format!("{}.is_truthy()", code)),
-            _ => Ok(format!("{{ let _ = {}; true }}", code)),
-        }
-    }
-
-    fn emit_expr_coerced(
-        &self,
-        expr: &Expr,
-        target: &Ty,
-        ctx: &EmitCtx,
-    ) -> Result<String, String> {
-        if let Expr::ArrayLit(elems) = expr {
-            if elems.is_empty() {
-                if let Ty::Array(inner) = target {
-                    return Ok(format!("RrVec::<{}>::from_vec(Vec::new())", rust_ty(inner)));
+        Ok(match ety {
+            Ty::Bool => code,
+            Ty::Void => format!("{{ let _ = {}; false }}", code),
+            Ty::Nullable(inner) => {
+                if *inner == Ty::Bool {
+                    format!("matches!({}, Some(true))", code)
+                } else {
+                    format!("({}).is_some()", code)
                 }
             }
+            Ty::Dynamic => format!("({}).is_truthy()", code),
+            _ => format!("{{ let _ = {}; true }}", code),
+        })
+    }
+
+    fn emit_expr_coerced(&self, expr: &Expr, target: &Ty, ctx: &EmitCtx) -> Result<String, String> {
+        if let Ty::Array(inner) = target {
+            match expr {
+                Expr::ArrayLit(elems) => {
+                    let mut items = Vec::with_capacity(elems.len());
+                    for e in elems {
+                        items.push(self.emit_expr_coerced(e, inner, ctx)?);
+                    }
+                    return Ok(format!(
+                        "RrVec::<{}>::from_vec(vec![{}])",
+                        rust_ty(inner),
+                        items.join(", ")
+                    ));
+                }
+                Expr::ArrayFill { len, value } => {
+                    let lcode = self.emit_expr_coerced(len, &Ty::Int, ctx)?;
+                    let vcode = self.emit_expr_coerced(value, inner, ctx)?;
+                    return Ok(format!(
+                        "RrVec::<{}>::fill({}, {})",
+                        rust_ty(inner),
+                        lcode,
+                        vcode
+                    ));
+                }
+                _ => {}
+            }
         }
+
         let actual = self.env.expr_ty(expr, ctx.locals, ctx.current_class);
         let code = self.emit_expr(expr, ctx)?;
         if &actual == target {
@@ -686,7 +764,11 @@ impl<'a> RustCodegen<'a> {
                     for e in elems {
                         items.push(self.emit_expr_coerced(e, &elem_ty, ctx)?);
                     }
-                    Ok(format!("RrVec::from_vec(vec![{}])", items.join(", ")))
+                    Ok(format!(
+                        "RrVec::<{}>::from_vec(vec![{}])",
+                        rust_ty(&elem_ty),
+                        items.join(", ")
+                    ))
                 }
             }
             Expr::ArrayFill { len, value } => {
@@ -697,7 +779,12 @@ impl<'a> RustCodegen<'a> {
                 };
                 let lcode = self.emit_expr_coerced(len, &Ty::Int, ctx)?;
                 let vcode = self.emit_expr_coerced(value, &elem_ty, ctx)?;
-                Ok(format!("RrVec::fill({}, {})", lcode, vcode))
+                Ok(format!(
+                    "RrVec::<{}>::fill({}, {})",
+                    rust_ty(&elem_ty),
+                    lcode,
+                    vcode
+                ))
             }
             Expr::Unary { op, expr: inner } => {
                 let ity = self.env.expr_ty(inner, ctx.locals, ctx.current_class);
@@ -732,17 +819,22 @@ impl<'a> RustCodegen<'a> {
                 let ocode = self.emit_expr(object, ctx)?;
                 let icode = self.emit_expr_coerced(index, &Ty::Int, ctx)?;
                 match oty {
-                    Ty::Array(_) => Ok(format!("{}.get({})", ocode, icode)),
+                    Ty::Array(ref inner) => match inner.as_ref() {
+                        Ty::Nullable(_) => Ok(format!("{}.get_opt({})", ocode, icode)),
+                        Ty::Dynamic => Ok(format!("{}.get_dyn({})", ocode, icode)),
+                        _ => Ok(format!("{}.get({})", ocode, icode)),
+                    },
                     Ty::Str => Ok(format!("rb_str_index(&{}, {})", ocode, icode)),
                     _ => Ok(format!("rr_index(&{}, {})", ocode, icode)),
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
-                "puts" | "print" | "p" => {
+                "puts" | "print" => {
                     let mut buf = String::new();
                     self.emit_print_stmt(&mut buf, name, args, ctx, "")?;
                     Ok(format!("{{ {} }}", buf.trim()))
                 }
+                "p" => self.emit_p_expr(args, ctx),
                 "sprintf" | "format" => {
                     let fmt_code = self.emit_expr_coerced(&args[0], &Ty::Str, ctx)?;
                     let mut dyn_args = Vec::new();
@@ -794,9 +886,17 @@ impl<'a> RustCodegen<'a> {
                         let mut call_args = Vec::new();
                         for i in 0..mdef.params.len() {
                             if i < args.len() {
-                                call_args.push(self.emit_expr_coerced(&args[i], &msig.params[i], ctx)?);
+                                call_args.push(self.emit_expr_coerced(
+                                    &args[i],
+                                    &msig.params[i],
+                                    ctx,
+                                )?);
                             } else if let Some(def_e) = &mdef.params[i].1 {
-                                call_args.push(self.emit_expr_coerced(def_e, &msig.params[i], ctx)?);
+                                call_args.push(self.emit_expr_coerced(
+                                    def_e,
+                                    &msig.params[i],
+                                    ctx,
+                                )?);
                             }
                         }
                         Ok(format!(
@@ -827,30 +927,55 @@ impl<'a> RustCodegen<'a> {
         let lty = self.env.expr_ty(left, ctx.locals, ctx.current_class);
         let rty = self.env.expr_ty(right, ctx.locals, ctx.current_class);
 
-        if op == BinOp::And {
+        // Short-circuit `&&` and `||`: evaluate LHS exactly ONCE and preserve Ruby operand value!
+        if matches!(op, BinOp::And | BinOp::Or) {
+            let lc = self.emit_expr(left, ctx)?;
+            if matches!(
+                lty,
+                Ty::Int | Ty::Float | Ty::Str | Ty::Array(_) | Ty::Class(_)
+            ) {
+                return if op == BinOp::Or {
+                    Ok(lc)
+                } else {
+                    let rc = self.emit_expr(right, ctx)?;
+                    Ok(format!("{{ let _ = {}; {} }}", lc, rc))
+                };
+            }
+            if lty == Ty::Void {
+                return if op == BinOp::And {
+                    Ok(format!("{{ let _ = {}; () }}", lc))
+                } else {
+                    let rc = self.emit_expr(right, ctx)?;
+                    Ok(format!("{{ let _ = {}; {} }}", lc, rc))
+                };
+            }
             if lty == Ty::Bool && rty == Ty::Bool {
-                let lc = self.emit_expr(left, ctx)?;
                 let rc = self.emit_expr(right, ctx)?;
-                return Ok(format!("({} && {})", lc, rc));
+                let sym = if op == BinOp::And { "&&" } else { "||" };
+                return Ok(format!("({} {} {})", lc, sym, rc));
             }
-            let lc = self.emit_cond(left, ctx)?;
-            let rc = self.emit_cond(right, ctx)?;
-            return Ok(format!("({} && {})", lc, rc));
-        }
-        if op == BinOp::Or {
-            if lty == Ty::Bool && rty == Ty::Bool {
-                let lc = self.emit_expr(left, ctx)?;
-                let rc = self.emit_expr(right, ctx)?;
-                return Ok(format!("({} || {})", lc, rc));
-            }
-            let res_ty = lty.unify(&rty).finalize();
-            let lc_val = self.emit_expr_coerced(left, &res_ty, ctx)?;
-            let rc_val = self.emit_expr_coerced(right, &res_ty, ctx)?;
-            if res_ty == Ty::Bool {
-                return Ok(format!("({} || {})", lc_val, rc_val));
-            }
-            let lc_cond = self.emit_cond(left, ctx)?;
-            return Ok(format!("(if {} {{ {} }} else {{ {} }})", lc_cond, lc_val, rc_val));
+
+            let res_ty = logical_result_ty(op, &lty, &rty).finalize();
+            let cond_check = match &lty {
+                Ty::Bool => "__rr_lhs".to_string(),
+                Ty::Nullable(inner) if **inner == Ty::Bool => {
+                    "matches!(__rr_lhs, Some(true))".to_string()
+                }
+                Ty::Nullable(_) => "__rr_lhs.is_some()".to_string(),
+                Ty::Dynamic => "__rr_lhs.is_truthy()".to_string(),
+                _ => "true".to_string(),
+            };
+            let lhs_coerced = coerce_code("__rr_lhs", &lty, &res_ty);
+            let rhs_coerced = self.emit_expr_coerced(right, &res_ty, ctx)?;
+            let (when_truthy, when_falsy) = if op == BinOp::And {
+                (rhs_coerced, lhs_coerced)
+            } else {
+                (lhs_coerced, rhs_coerced)
+            };
+            return Ok(format!(
+                "{{ let __rr_lhs = {}; if {} {{ {} }} else {{ {} }} }}",
+                lc, cond_check, when_truthy, when_falsy
+            ));
         }
 
         // String `%` formatting (`"%.9f" % energy`)
@@ -863,7 +988,11 @@ impl<'a> RustCodegen<'a> {
                     let ic = self.emit_expr(it, ctx)?;
                     dargs.push(coerce_code(&ic, &ity, &Ty::Dynamic));
                 }
-                return Ok(format!("rb_sprintf(&({}), &[{}])", fmt_code, dargs.join(", ")));
+                return Ok(format!(
+                    "rb_sprintf(&({}), &[{}])",
+                    fmt_code,
+                    dargs.join(", ")
+                ));
             } else {
                 let rc = self.emit_expr(right, ctx)?;
                 let darg = coerce_code(&rc, &rty, &Ty::Dynamic);
@@ -964,6 +1093,27 @@ impl<'a> RustCodegen<'a> {
             });
         }
 
+        // Bitwise operators when operands involve Nullable(Int) or Dynamic
+        if matches!(
+            op,
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shr | BinOp::Shl
+        ) {
+            let lc = self.emit_expr_coerced(left, &Ty::Int, ctx)?;
+            let rc = self.emit_expr_coerced(right, &Ty::Int, ctx)?;
+            let sym = match op {
+                BinOp::BitAnd => "&",
+                BinOp::BitOr => "|",
+                BinOp::BitXor => "^",
+                BinOp::Shl => "<<",
+                _ => ">>",
+            };
+            return Ok(if matches!(op, BinOp::Shl | BinOp::Shr) {
+                format!("(({}) {} (({}) as u32))", lc, sym, rc)
+            } else {
+                format!("(({}) {} ({}))", lc, sym, rc)
+            });
+        }
+
         // Dynamic fallback
         let ld = coerce_code(&self.emit_expr(left, ctx)?, &lty, &Ty::Dynamic);
         let rd = coerce_code(&self.emit_expr(right, ctx)?, &rty, &Ty::Dynamic);
@@ -990,7 +1140,6 @@ impl<'a> RustCodegen<'a> {
         args: &[Expr],
         ctx: &EmitCtx,
     ) -> Result<String, String> {
-        // Static class / namespace calls
         if let Expr::Var(ns) = receiver {
             if ns == "Math" && args.len() == 1 {
                 let ac = self.emit_expr_coerced(&args[0], &Ty::Float, ctx)?;
@@ -1031,9 +1180,39 @@ impl<'a> RustCodegen<'a> {
             (Ty::Int, "to_i") => Ok(rcode),
             (Ty::Float, "to_i") => Ok(format!("(({}) as i64)", rcode)),
             (Ty::Str, "to_i") => Ok(format!("{}.trim().parse::<i64>().unwrap_or(0)", rcode)),
+            (Ty::Void, "to_i") => Ok(format!("{{ let _ = {}; 0i64 }}", rcode)),
+            (Ty::Nullable(inner), "to_i") => {
+                let some_c = match inner.as_ref() {
+                    Ty::Int => "__v".to_string(),
+                    Ty::Float => "(__v as i64)".to_string(),
+                    Ty::Str => "__v.trim().parse::<i64>().unwrap_or(0)".to_string(),
+                    _ => "0i64".to_string(),
+                };
+                Ok(format!(
+                    "match {} {{ Some(__v) => {}, None => 0i64 }}",
+                    rcode, some_c
+                ))
+            }
+            (Ty::Dynamic, "to_i") => Ok(format!("({}).as_int()", rcode)),
+
             (Ty::Int, "to_f") => Ok(format!("(({}) as f64)", rcode)),
             (Ty::Float, "to_f") => Ok(rcode),
             (Ty::Str, "to_f") => Ok(format!("{}.trim().parse::<f64>().unwrap_or(0.0)", rcode)),
+            (Ty::Void, "to_f") => Ok(format!("{{ let _ = {}; 0.0f64 }}", rcode)),
+            (Ty::Nullable(inner), "to_f") => {
+                let some_c = match inner.as_ref() {
+                    Ty::Int => "(__v as f64)".to_string(),
+                    Ty::Float => "__v".to_string(),
+                    Ty::Str => "__v.trim().parse::<f64>().unwrap_or(0.0)".to_string(),
+                    _ => "0.0f64".to_string(),
+                };
+                Ok(format!(
+                    "match {} {{ Some(__v) => {}, None => 0.0f64 }}",
+                    rcode, some_c
+                ))
+            }
+            (Ty::Dynamic, "to_f") => Ok(format!("({}).as_float()", rcode)),
+
             (_, "to_s") => Ok(format_value_code(&rcode, &rty, false)),
             (Ty::Int, "abs") | (Ty::Float, "abs") => Ok(format!("({}).abs()", rcode)),
             (Ty::Int, "even?") => Ok(format!("(({}) % 2 == 0)", rcode)),
@@ -1048,16 +1227,24 @@ impl<'a> RustCodegen<'a> {
                 let ac = self.emit_expr_coerced(&args[0], elem_ty, ctx)?;
                 Ok(format!("{}.push({})", rcode, ac))
             }
-            (Ty::Array(_), "pop") => Ok(format!("{}.pop()", rcode)),
-            (Ty::Array(elem_ty), "sum") => {
-                if **elem_ty == Ty::Float {
-                    Ok(format!("{}.sum_f64()", rcode))
-                } else {
-                    Ok(format!("{}.sum_i64()", rcode))
-                }
-            }
-            (Ty::Array(_), "min") => Ok(format!("{}.min_val()", rcode)),
-            (Ty::Array(_), "max") => Ok(format!("{}.max_val()", rcode)),
+            (Ty::Array(elem_ty), "pop") => match elem_ty.as_ref() {
+                Ty::Nullable(_) => Ok(format!("{}.pop_opt()", rcode)),
+                Ty::Dynamic => Ok(format!("{}.pop_dyn()", rcode)),
+                _ => Ok(format!("{}.pop()", rcode)),
+            },
+            (Ty::Array(elem_ty), "sum") => match elem_ty.as_ref() {
+                Ty::Float => Ok(format!("{}.sum_f64()", rcode)),
+                Ty::Dynamic => Ok(format!("{}.sum_dyn()", rcode)),
+                _ => Ok(format!("{}.sum_i64()", rcode)),
+            },
+            (Ty::Array(elem_ty), "min") => match elem_ty.as_ref() {
+                Ty::Dynamic => Ok(format!("{}.extreme_dyn(false)", rcode)),
+                _ => Ok(format!("{}.min_val()", rcode)),
+            },
+            (Ty::Array(elem_ty), "max") => match elem_ty.as_ref() {
+                Ty::Dynamic => Ok(format!("{}.extreme_dyn(true)", rcode)),
+                _ => Ok(format!("{}.max_val()", rcode)),
+            },
             (Ty::Array(_), "reverse") => Ok(format!("{}.reversed()", rcode)),
             (Ty::Str, "reverse") => Ok(format!("{}.chars().rev().collect::<String>()", rcode)),
             (Ty::Str, "upcase") => Ok(format!("{}.to_uppercase()", rcode)),
@@ -1072,9 +1259,10 @@ impl<'a> RustCodegen<'a> {
             }
             (Ty::Class(cname), mname) => {
                 let csig = self.env.classes.get(cname).unwrap();
-                let msig = csig.methods.get(mname).ok_or_else(|| {
-                    format!("NoMethodError: '{}' on class '{}'", mname, cname)
-                })?;
+                let msig = csig
+                    .methods
+                    .get(mname)
+                    .ok_or_else(|| format!("NoMethodError: '{}' on class '{}'", mname, cname))?;
                 let mdef = self
                     .class_defs
                     .get(cname)
@@ -1090,6 +1278,35 @@ impl<'a> RustCodegen<'a> {
                 }
                 Ok(format!(
                     "{}.{}({})",
+                    rcode,
+                    method_ident(mname),
+                    margs.join(", ")
+                ))
+            }
+            (Ty::Nullable(inner), mname) if matches!(inner.as_ref(), Ty::Class(_)) => {
+                let Ty::Class(cname) = inner.as_ref() else {
+                    unreachable!()
+                };
+                let csig = self.env.classes.get(cname).unwrap();
+                let msig = csig
+                    .methods
+                    .get(mname)
+                    .ok_or_else(|| format!("NoMethodError: '{}' on class '{}'", mname, cname))?;
+                let mdef = self
+                    .class_defs
+                    .get(cname)
+                    .and_then(|cd| cd.methods.iter().find(|m| m.name == mname))
+                    .unwrap();
+                let mut margs = Vec::new();
+                for i in 0..mdef.params.len() {
+                    if i < args.len() {
+                        margs.push(self.emit_expr_coerced(&args[i], &msig.params[i], ctx)?);
+                    } else if let Some(def_e) = &mdef.params[i].1 {
+                        margs.push(self.emit_expr_coerced(def_e, &msig.params[i], ctx)?);
+                    }
+                }
+                Ok(format!(
+                    "({}).expect(\"NoMethodError: undefined method for nil:NilClass\").{}({})",
                     rcode,
                     method_ident(mname),
                     margs.join(", ")
@@ -1111,7 +1328,11 @@ struct EmitCtx<'a> {
 }
 
 fn is_copy_ty(ty: &Ty) -> bool {
-    matches!(ty, Ty::Int | Ty::Float | Ty::Bool | Ty::Void)
+    match ty {
+        Ty::Int | Ty::Float | Ty::Bool | Ty::Void => true,
+        Ty::Nullable(inner) => is_copy_ty(inner),
+        _ => false,
+    }
 }
 
 fn rust_ty(ty: &Ty) -> String {
@@ -1121,6 +1342,7 @@ fn rust_ty(ty: &Ty) -> String {
         Ty::Float => "f64".to_string(),
         Ty::Bool => "bool".to_string(),
         Ty::Str => "String".to_string(),
+        Ty::Nullable(inner) => format!("Option<{}>", rust_ty(inner)),
         Ty::Array(inner) => format!("RrVec<{}>", rust_ty(inner)),
         Ty::Class(c) => format!("Rc<RrClass_{}>", sanitize(c)),
         Ty::Dynamic => "RrVal".to_string(),
@@ -1134,6 +1356,7 @@ fn default_expr(ty: &Ty) -> String {
         Ty::Float => "0.0f64".to_string(),
         Ty::Bool => "false".to_string(),
         Ty::Str => "String::new()".to_string(),
+        Ty::Nullable(_) => "None".to_string(),
         Ty::Array(inner) => format!("RrVec::<{}>::from_vec(Vec::new())", rust_ty(inner)),
         Ty::Class(c) => format!("RrClass_{}::__empty()", sanitize(c)),
         Ty::Dynamic => "RrVal::Nil".to_string(),
@@ -1146,15 +1369,41 @@ fn coerce_code(code: &str, from: &Ty, to: &Ty) -> String {
     }
     match (from, to) {
         (Ty::Int, Ty::Float) => format!("(({}) as f64)", code),
+
+        // Coercions into Nullable<T> (`Option<T>`)
+        (Ty::Void, Ty::Nullable(_)) => format!("{{ let _ = {}; None }}", code),
+        (Ty::Nullable(a), Ty::Nullable(b)) => {
+            format!("({}).map(|__v| {})", code, coerce_code("__v", a, b))
+        }
+        (src, Ty::Nullable(inner)) => {
+            format!("Some({})", coerce_code(code, src, inner))
+        }
+
+        // Coercions out of Nullable<T> into concrete T (panics if nil at runtime, matching TypeError)
+        (Ty::Nullable(inner), dst) if *dst != Ty::Dynamic => {
+            let unwrapped = format!("({}).expect(\"TypeError: unexpected nil\")", code);
+            coerce_code(&unwrapped, inner, dst)
+        }
+
+        // Coercions into Dynamic (`RrVal`)
         (Ty::Int, Ty::Dynamic) => format!("RrVal::Int({})", code),
         (Ty::Float, Ty::Dynamic) => format!("RrVal::Float({})", code),
         (Ty::Bool, Ty::Dynamic) => format!("RrVal::Bool({})", code),
         (Ty::Str, Ty::Dynamic) => format!("RrVal::Str({})", code),
         (Ty::Void, Ty::Dynamic) => format!("{{ let _ = {}; RrVal::Nil }}", code),
-        (Ty::Dynamic, Ty::Int) => format!("{}.as_int()", code),
-        (Ty::Dynamic, Ty::Float) => format!("{}.as_float()", code),
-        (Ty::Dynamic, Ty::Bool) => format!("{}.is_truthy()", code),
-        (Ty::Dynamic, Ty::Str) => format!("{}.to_ruby_str()", code),
+        (Ty::Nullable(inner), Ty::Dynamic) => format!(
+            "match {} {{ Some(__v) => {}, None => RrVal::Nil }}",
+            code,
+            coerce_code("__v", inner, &Ty::Dynamic)
+        ),
+        (Ty::Class(_), Ty::Dynamic) => format!("RrVal::Obj({})", code),
+        (Ty::Array(_), Ty::Dynamic) => format!("RrVal::Obj(Rc::new({}))", code),
+
+        // Coercions from Dynamic (`RrVal`)
+        (Ty::Dynamic, Ty::Int) => format!("({}).require_int()", code),
+        (Ty::Dynamic, Ty::Float) => format!("({}).as_float()", code),
+        (Ty::Dynamic, Ty::Bool) => format!("({}).is_truthy()", code),
+        (Ty::Dynamic, Ty::Str) => format!("({}).to_ruby_str()", code),
         _ => code.to_string(),
     }
 }
@@ -1168,16 +1417,20 @@ fn format_value_code(code: &str, ty: &Ty, inspect: bool) -> String {
         (Ty::Str, true) => format!("format!(\"{{:?}}\", {})", code),
         (Ty::Void, false) => format!("{{ let _ = {}; String::new() }}", code),
         (Ty::Void, true) => format!("{{ let _ = {}; \"nil\".to_string() }}", code),
-        (Ty::Array(inner), _) => {
-            if matches!(**inner, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Dynamic) {
-                format!("{}.format_ruby()", code)
-            } else {
-                format!("format!(\"[#<Array len={{}}>]\", {}.len())", code)
-            }
-        }
+        (Ty::Nullable(inner), false) => format!(
+            "match {} {{ Some(__v) => {}, None => String::new() }}",
+            code,
+            format_value_code("__v", inner, false)
+        ),
+        (Ty::Nullable(inner), true) => format!(
+            "match {} {{ Some(__v) => {}, None => \"nil\".to_string() }}",
+            code,
+            format_value_code("__v", inner, true)
+        ),
+        (Ty::Array(_), _) => format!("{}.format_ruby()", code),
         (Ty::Class(c), _) => format!("{{ let _ = {}; \"#<{}>\".to_string() }}", code, c),
-        (Ty::Dynamic, false) => format!("{}.to_ruby_str()", code),
-        (Ty::Dynamic, true) => format!("{}.to_inspect_str()", code),
+        (Ty::Dynamic, false) => format!("({}).to_ruby_str()", code),
+        (Ty::Dynamic, true) => format!("({}).to_inspect_str()", code),
         (Ty::Unknown, _) => format!("{{ let _ = {}; String::new() }}", code),
     }
 }
@@ -1219,10 +1472,7 @@ fn ends_with_return(stmts: &[Stmt]) -> bool {
     matches!(stmts.last(), Some(Stmt::Return(_)))
 }
 
-fn eval_scalar_const(
-    expr: &Expr,
-    known: &HashMap<String, ScalarConst>,
-) -> Option<ScalarConst> {
+fn eval_scalar_const(expr: &Expr, known: &HashMap<String, ScalarConst>) -> Option<ScalarConst> {
     match expr {
         Expr::Int(i) => Some(ScalarConst::Int(*i)),
         Expr::Float(f) => Some(ScalarConst::Float(*f)),
@@ -1314,6 +1564,34 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+thread_local! {
+    static RR_STDOUT: RefCell<std::io::BufWriter<std::io::Stdout>> =
+        RefCell::new(std::io::BufWriter::new(std::io::stdout()));
+}
+
+#[inline]
+fn rb_write_text(text: &str, newline: bool) {
+    RR_STDOUT.with(|w| {
+        let mut w = w.borrow_mut();
+        w.write_all(text.as_bytes()).expect("stdout write failed");
+        if newline {
+            w.write_all(b"\n").expect("stdout write failed");
+        }
+    });
+}
+
+fn rb_flush_stdout() {
+    RR_STDOUT.with(|w| {
+        w.borrow_mut().flush().expect("stdout flush failed");
+    });
+}
+
+trait RubyObj {
+    fn rb_str(&self) -> String;
+    fn rb_inspect(&self) -> String;
+    fn rb_id(&self) -> usize;
+}
+
 #[derive(Clone)]
 struct RrVec<T>(Rc<RefCell<Vec<T>>>);
 
@@ -1359,8 +1637,10 @@ impl<T: Clone> RrVec<T> {
         };
         if i < b.len() {
             b[i] = val;
-        } else {
+        } else if i == b.len() {
             b.push(val);
+        } else {
+            panic!("IndexError: dense array out-of-bounds gap write at {}", idx);
         }
     }
 
@@ -1383,6 +1663,96 @@ impl<T: Clone> RrVec<T> {
     }
 }
 
+impl<T: Clone> RrVec<Option<T>> {
+    #[inline]
+    fn get_opt(&self, idx: i64) -> Option<T> {
+        let b = self.0.borrow();
+        let ridx = if idx < 0 { b.len() as i64 + idx } else { idx };
+        if ridx < 0 {
+            None
+        } else {
+            b.get(ridx as usize).cloned().flatten()
+        }
+    }
+
+    #[inline]
+    fn set_opt(&self, idx: i64, val: Option<T>) {
+        let mut b = self.0.borrow_mut();
+        let ridx = if idx < 0 { b.len() as i64 + idx } else { idx };
+        assert!(ridx >= 0, "IndexError: index {} too small for array", idx);
+        let u = ridx as usize;
+        if u < b.len() {
+            b[u] = val;
+        } else {
+            if u > b.len() {
+                b.resize(u, None);
+            }
+            b.push(val);
+        }
+    }
+
+    #[inline]
+    fn pop_opt(&self) -> Option<T> {
+        self.0.borrow_mut().pop().flatten()
+    }
+}
+
+impl RrVec<RrVal> {
+    #[inline]
+    fn get_dyn(&self, idx: i64) -> RrVal {
+        let b = self.0.borrow();
+        let ridx = if idx < 0 { b.len() as i64 + idx } else { idx };
+        if ridx < 0 {
+            RrVal::Nil
+        } else {
+            b.get(ridx as usize).cloned().unwrap_or(RrVal::Nil)
+        }
+    }
+
+    #[inline]
+    fn set_dyn(&self, idx: i64, val: RrVal) {
+        let mut b = self.0.borrow_mut();
+        let ridx = if idx < 0 { b.len() as i64 + idx } else { idx };
+        assert!(ridx >= 0, "IndexError: index {} too small for array", idx);
+        let u = ridx as usize;
+        if u < b.len() {
+            b[u] = val;
+        } else {
+            if u > b.len() {
+                b.resize(u, RrVal::Nil);
+            }
+            b.push(val);
+        }
+    }
+
+    #[inline]
+    fn pop_dyn(&self) -> RrVal {
+        self.0.borrow_mut().pop().unwrap_or(RrVal::Nil)
+    }
+
+    fn sum_dyn(&self) -> RrVal {
+        self.0.borrow().iter().cloned().fold(RrVal::Int(0), rr_add)
+    }
+
+    fn extreme_dyn(&self, want_max: bool) -> RrVal {
+        let b = self.0.borrow();
+        let Some(mut best) = b.first().cloned() else {
+            return RrVal::Nil;
+        };
+        for item in &b[1..] {
+            let take = if want_max {
+                rr_lt(&best, item)
+            } else {
+                rr_lt(item, &best)
+            };
+            if take {
+                best = item.clone();
+            }
+        }
+        best
+    }
+}
+
 impl RrVec<i64> {
     #[inline]
     fn sum_i64(&self) -> i64 {
@@ -1390,10 +1760,30 @@ impl RrVec<i64> {
     }
 }
 
+impl RrVec<Option<i64>> {
+    #[inline]
+    fn sum_i64(&self) -> i64 {
+        self.0.borrow()
+            .iter()
+            .map(|x| x.expect("TypeError: nil can't be coerced into Integer"))
+            .sum()
+    }
+}
+
 impl RrVec<f64> {
     #[inline]
     fn sum_f64(&self) -> f64 {
         self.0.borrow().iter().copied().sum()
+    }
+}
+
+impl RrVec<Option<f64>> {
+    #[inline]
+    fn sum_f64(&self) -> f64 {
+        self.0.borrow()
+            .iter()
+            .map(|x| x.expect("TypeError: nil can't be coerced into Float"))
+            .sum()
     }
 }
 
@@ -1445,8 +1835,22 @@ impl RubyDisplayElem for bool {
 impl RubyDisplayElem for String {
     fn rb_inspect(&self) -> String { format!("{:?}", self) }
 }
+impl RubyDisplayElem for () {
+    fn rb_inspect(&self) -> String { "nil".to_string() }
+}
+impl<T: RubyDisplayElem> RubyDisplayElem for Option<T> {
+    fn rb_inspect(&self) -> String {
+        match self {
+            Some(v) => v.rb_inspect(),
+            None => "nil".to_string(),
+        }
+    }
+}
 impl RubyDisplayElem for RrVal {
     fn rb_inspect(&self) -> String { self.to_inspect_str() }
+}
+impl<T: Clone + RubyDisplayElem> RubyDisplayElem for RrVec<T> {
+    fn rb_inspect(&self) -> String { self.format_ruby() }
 }
 
 impl<T: Clone + RubyDisplayElem> RrVec<T> {
@@ -1457,19 +1861,55 @@ impl<T: Clone + RubyDisplayElem> RrVec<T> {
     }
 }
 
-#[derive(Clone, PartialEq)]
+impl<T: Clone + RubyDisplayElem + 'static> RubyObj for RrVec<T> {
+    fn rb_str(&self) -> String {
+        self.format_ruby()
+    }
+    fn rb_inspect(&self) -> String {
+        self.format_ruby()
+    }
+    fn rb_id(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+}
+
+#[derive(Clone)]
 enum RrVal {
     Int(i64),
     Float(f64),
     Bool(bool),
     Nil,
     Str(String),
+    Obj(Rc<dyn RubyObj>),
+}
+
+impl PartialEq for RrVal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (RrVal::Int(a), RrVal::Int(b)) => a == b,
+            (RrVal::Float(a), RrVal::Float(b)) => a == b,
+            (RrVal::Int(a), RrVal::Float(b)) => (*a as f64) == *b,
+            (RrVal::Float(a), RrVal::Int(b)) => *a == (*b as f64),
+            (RrVal::Bool(a), RrVal::Bool(b)) => a == b,
+            (RrVal::Nil, RrVal::Nil) => true,
+            (RrVal::Str(a), RrVal::Str(b)) => a == b,
+            (RrVal::Obj(a), RrVal::Obj(b)) => a.rb_id() == b.rb_id(),
+            _ => false,
+        }
+    }
 }
 
 impl RrVal {
     #[inline(always)]
     fn is_truthy(&self) -> bool {
         !matches!(self, RrVal::Bool(false) | RrVal::Nil)
+    }
+    #[inline(always)]
+    fn require_int(&self) -> i64 {
+        match self {
+            RrVal::Int(i) => *i,
+            _ => panic!("TypeError: expected Integer"),
+        }
     }
     #[inline(always)]
     fn as_int(&self) -> i64 {
@@ -1494,12 +1934,14 @@ impl RrVal {
             RrVal::Bool(b) => b.to_string(),
             RrVal::Nil => String::new(),
             RrVal::Str(s) => s.clone(),
+            RrVal::Obj(o) => o.rb_str(),
         }
     }
     fn to_inspect_str(&self) -> String {
         match self {
             RrVal::Nil => "nil".to_string(),
             RrVal::Str(s) => format!("{:?}", s),
+            RrVal::Obj(o) => o.rb_inspect(),
             other => other.to_ruby_str(),
         }
     }
@@ -1591,11 +2033,7 @@ fn rr_rem(a: RrVal, b: RrVal) -> RrVal {
     }
 }
 fn rr_eq(a: &RrVal, b: &RrVal) -> bool {
-    match (a, b) {
-        (RrVal::Int(x), RrVal::Float(y)) => (*x as f64) == *y,
-        (RrVal::Float(x), RrVal::Int(y)) => *x == (*y as f64),
-        _ => a == b,
-    }
+    a == b
 }
 fn rr_lt(a: &RrVal, b: &RrVal) -> bool {
     match (a, b) {
