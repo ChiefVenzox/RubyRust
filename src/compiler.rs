@@ -336,9 +336,9 @@ impl Compiler {
                     }
                 }
                 AssignTarget::IVar(ivar) => {
-                    let cid = fb
-                        .current_class
-                        .ok_or_else(|| format!("Instance variable '@{}' used outside class", ivar))?;
+                    let cid = fb.current_class.ok_or_else(|| {
+                        format!("Instance variable '@{}' used outside class", ivar)
+                    })?;
                     let fslot = *self.class_fields[cid as usize]
                         .get(ivar)
                         .ok_or_else(|| format!("Unknown field '@{}'", ivar))?;
@@ -771,17 +771,52 @@ impl Compiler {
                 fb.emit(OpCode::ArrayGet);
             }
             Expr::Call { name, args } => match name.as_str() {
-                "puts" | "print" | "p" => {
+                "puts" | "print" => {
                     for a in args {
                         self.compile_expr(fb, a)?;
                     }
                     fb.emit(OpCode::Print {
                         newline: name != "print",
-                        inspect: name == "p",
+                        inspect: false,
                         argc: args.len() as u8,
                     });
                     fb.emit(OpCode::LoadNil);
                 }
+                "p" => match args.len() {
+                    0 => {
+                        fb.emit(OpCode::LoadNil);
+                    }
+                    1 => {
+                        self.compile_expr(fb, &args[0])?;
+                        fb.emit(OpCode::Dup);
+                        fb.emit(OpCode::Print {
+                            newline: true,
+                            inspect: true,
+                            argc: 1,
+                        });
+                    }
+                    n => {
+                        let mut slots = Vec::with_capacity(n);
+                        for a in args {
+                            let s = fb.fresh_temp_local("p_arg");
+                            self.compile_expr(fb, a)?;
+                            fb.emit(OpCode::SetLocal(s));
+                            slots.push(s);
+                        }
+                        for &s in &slots {
+                            fb.emit(OpCode::GetLocal(s));
+                        }
+                        fb.emit(OpCode::Print {
+                            newline: true,
+                            inspect: true,
+                            argc: n as u8,
+                        });
+                        for &s in &slots {
+                            fb.emit(OpCode::GetLocal(s));
+                        }
+                        fb.emit(OpCode::MakeArray(n as u16));
+                    }
+                },
                 "sprintf" | "format" => {
                     if args.is_empty() {
                         return Err("sprintf expects at least 1 argument".to_string());
@@ -896,7 +931,8 @@ impl Compiler {
         if let Expr::Binary { op, left, right } = cond {
             if *op == BinOp::Lt {
                 if let (Expr::Var(lname), Expr::Int(imm)) = (left.as_ref(), right.as_ref()) {
-                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm)) {
+                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm))
+                    {
                         return Ok(fb.emit(OpCode::JumpIfLocalGeImm {
                             slot,
                             imm: imm16,
@@ -929,7 +965,8 @@ impl Compiler {
                 }
             } else if *op == BinOp::Ge {
                 if let (Expr::Var(lname), Expr::Int(imm)) = (left.as_ref(), right.as_ref()) {
-                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm)) {
+                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm))
+                    {
                         return Ok(fb.emit(OpCode::JumpIfLocalLtImm {
                             slot,
                             imm: imm16,

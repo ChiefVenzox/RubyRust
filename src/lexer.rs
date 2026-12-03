@@ -104,7 +104,10 @@ impl Lexer {
                     }
                 }
                 if name.is_empty() {
-                    return Err(format!("Line {}:{}: Expected identifier after '@'", line, col));
+                    return Err(format!(
+                        "Line {}:{}: Expected identifier after '@'",
+                        line, col
+                    ));
                 }
                 tokens.push(Token::new(TokenKind::IVar(name), line, col, space_before));
                 continue;
@@ -119,7 +122,9 @@ impl Lexer {
                     continue;
                 }
                 if let Some(nc) = self.peek_next() {
-                    if (nc.is_ascii_alphabetic() || nc == '_') && ! matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Question)) {
+                    if (nc.is_ascii_alphabetic() || nc == '_')
+                        && !matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Question))
+                    {
                         self.advance();
                         let mut sym = String::new();
                         while let Some(ch) = self.peek() {
@@ -468,14 +473,17 @@ impl Lexer {
         }
 
         if is_float {
-            let val: f64 = num_str
-                .parse()
-                .map_err(|e| format!("Line {}:{}: Invalid float '{}': {}", line, col, num_str, e))?;
+            let val: f64 = num_str.parse().map_err(|e| {
+                format!("Line {}:{}: Invalid float '{}': {}", line, col, num_str, e)
+            })?;
             Ok(Token::new(TokenKind::Float(val), line, col, space_before))
         } else {
-            let val: i64 = num_str
-                .parse()
-                .map_err(|e| format!("Line {}:{}: Invalid integer '{}': {}", line, col, num_str, e))?;
+            let val: i64 = num_str.parse().map_err(|e| {
+                format!(
+                    "Line {}:{}: Invalid integer '{}': {}",
+                    line, col, num_str, e
+                )
+            })?;
             Ok(Token::new(TokenKind::Int(val), line, col, space_before))
         }
     }
@@ -539,7 +547,10 @@ impl Lexer {
                         self.advance();
                     }
                     None => {
-                        return Err(format!("Line {}:{}: Unterminated escape in string", line, col));
+                        return Err(format!(
+                            "Line {}:{}: Unterminated escape in string",
+                            line, col
+                        ));
                     }
                 }
             } else if c == '#' && self.peek_next() == Some('{') {
@@ -589,7 +600,10 @@ impl Lexer {
             }
         }
 
-        Err(format!("Line {}:{}: Unterminated string literal", line, col))
+        Err(format!(
+            "Line {}:{}: Unterminated string literal",
+            line, col
+        ))
     }
 
     fn lex_single_string(

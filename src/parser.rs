@@ -87,7 +87,9 @@ impl Parser {
                                 s
                             }
                             _ => {
-                                return Err(self.err("Expected symbol or identifier in attr_accessor/attr_reader"));
+                                return Err(self.err(
+                                    "Expected symbol or identifier in attr_accessor/attr_reader",
+                                ));
                             }
                         };
 
@@ -129,7 +131,9 @@ impl Parser {
                     methods.push(method);
                 }
                 _ => {
-                    return Err(self.err("Expected 'def', 'attr_accessor', 'attr_reader', or 'end' inside class"));
+                    return Err(self.err(
+                        "Expected 'def', 'attr_accessor', 'attr_reader', or 'end' inside class",
+                    ));
                 }
             }
             self.skip_separators();
@@ -1229,7 +1233,7 @@ fn normalize_program(prog: &mut Program) {
     for f in &mut prog.functions {
         let mut locals: HashSet<String> = f.params.iter().map(|(p, _)| p.clone()).collect();
         rewrite_bare_calls_in_stmts(&mut f.body, &fn_names, &mut locals);
-        ensure_tail_return(&mut f.body);
+        ensure_tail_return(&mut f.body, &mut locals);
     }
 
     for cls in &mut prog.classes {
@@ -1241,7 +1245,7 @@ fn normalize_program(prog: &mut Program) {
             let mut locals: HashSet<String> = m.params.iter().map(|(p, _)| p.clone()).collect();
             rewrite_bare_calls_in_stmts_class(&mut m.body, &fn_names, &method_names, &mut locals);
             if m.name != "initialize" && !m.name.ends_with('=') {
-                ensure_tail_return(&mut m.body);
+                ensure_tail_return(&mut m.body, &mut locals);
             }
         }
     }
@@ -1250,35 +1254,112 @@ fn normalize_program(prog: &mut Program) {
     rewrite_bare_calls_in_stmts(&mut prog.stmts, &fn_names, &mut top_locals);
 }
 
-fn ensure_tail_return(stmts: &mut Vec<Stmt>) {
-    if let Some(last) = stmts.last_mut() {
-        match last {
-            Stmt::Expr(e) => {
-                // Only convert non-io tail expression into implicit return;
-                // `puts` / `print` return nil in Ruby.
-                if let Expr::Call { name, .. } = e {
-                    if name == "puts" || name == "print" {
-                        return;
-                    }
-                }
-                let expr = e.clone();
-                *last = Stmt::Return(Some(expr));
+fn fresh_tail_local(locals: &mut HashSet<String>) -> String {
+    let mut idx = 0usize;
+    loop {
+        let candidate = format!("__rr_tail_{}", idx);
+        if locals.insert(candidate.clone()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn bind_tail_temp(stmts: &mut Vec<Stmt>, expr: Expr, locals: &mut HashSet<String>) -> Expr {
+    let name = fresh_tail_local(locals);
+    stmts.push(Stmt::Assign {
+        target: AssignTarget::Var(name.clone()),
+        value: expr,
+    });
+    Expr::Var(name)
+}
+
+fn ensure_tail_return(stmts: &mut Vec<Stmt>, locals: &mut HashSet<String>) {
+    let Some(last) = stmts.pop() else {
+        stmts.push(Stmt::Return(Some(Expr::Nil)));
+        return;
+    };
+
+    match last {
+        Stmt::Expr(e) => {
+            if matches!(&e, Expr::Call { name, .. } if name == "puts" || name == "print") {
+                stmts.push(Stmt::Expr(e));
+                stmts.push(Stmt::Return(Some(Expr::Nil)));
+            } else {
+                stmts.push(Stmt::Return(Some(e)));
             }
-            Stmt::If {
+        }
+        Stmt::Assign { target, value } => {
+            // Preserve exact Ruby evaluation order (receiver -> index -> RHS)
+            // and return the assigned RHS value directly without calling any getter.
+            match target {
+                AssignTarget::Var(v) if !is_constant_name(&v) => {
+                    locals.insert(v.clone());
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Var(v.clone()),
+                        value,
+                    });
+                    stmts.push(Stmt::Return(Some(Expr::Var(v))));
+                }
+                AssignTarget::Index { object, index } => {
+                    let obj_tmp = bind_tail_temp(stmts, *object, locals);
+                    let idx_tmp = bind_tail_temp(stmts, *index, locals);
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Index {
+                            object: Box::new(obj_tmp),
+                            index: Box::new(idx_tmp),
+                        },
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+                AssignTarget::Field { object, field } => {
+                    let obj_tmp = bind_tail_temp(stmts, *object, locals);
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Field {
+                            object: Box::new(obj_tmp),
+                            field,
+                        },
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+                other_target => {
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: other_target,
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+            }
+        }
+        Stmt::If {
+            cond,
+            mut then_body,
+            mut elsif_branches,
+            mut else_body,
+        } => {
+            ensure_tail_return(&mut then_body, locals);
+            for (_, eb) in &mut elsif_branches {
+                ensure_tail_return(eb, locals);
+            }
+            ensure_tail_return(&mut else_body, locals);
+            stmts.push(Stmt::If {
+                cond,
                 then_body,
                 elsif_branches,
                 else_body,
-                ..
-            } => {
-                if !else_body.is_empty() {
-                    ensure_tail_return(then_body);
-                    for (_, eb) in elsif_branches {
-                        ensure_tail_return(eb);
-                    }
-                    ensure_tail_return(else_body);
-                }
-            }
-            _ => {}
+            });
+        }
+        ret @ Stmt::Return(_) => {
+            stmts.push(ret);
+        }
+        other => {
+            stmts.push(other);
+            stmts.push(Stmt::Return(Some(Expr::Nil)));
         }
     }
 }

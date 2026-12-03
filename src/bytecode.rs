@@ -33,14 +33,41 @@ pub enum OpCode {
     SetField(u16),
 
     // Register-fused 3-address & immediate superinstructions
-    IncLocalImm { slot: u16, delta: i16 },
-    LocalAddImm { slot: u16, imm: i16 },
-    LocalSubImm { slot: u16, imm: i16 },
-    AddLocalsToLocal { dst: u16, a: u16, b: u16 },
-    SubLocalsToLocal { dst: u16, a: u16, b: u16 },
-    MulLocalsToLocal { dst: u16, a: u16, b: u16 },
-    ArrayGetLocal { arr_slot: u16, idx_slot: u16 },
-    ArraySetLocal { arr_slot: u16, idx_slot: u16 },
+    IncLocalImm {
+        slot: u16,
+        delta: i16,
+    },
+    LocalAddImm {
+        slot: u16,
+        imm: i16,
+    },
+    LocalSubImm {
+        slot: u16,
+        imm: i16,
+    },
+    AddLocalsToLocal {
+        dst: u16,
+        a: u16,
+        b: u16,
+    },
+    SubLocalsToLocal {
+        dst: u16,
+        a: u16,
+        b: u16,
+    },
+    MulLocalsToLocal {
+        dst: u16,
+        a: u16,
+        b: u16,
+    },
+    ArrayGetLocal {
+        arr_slot: u16,
+        idx_slot: u16,
+    },
+    ArraySetLocal {
+        arr_slot: u16,
+        idx_slot: u16,
+    },
 
     // Arithmetic & Bitwise
     Add,
@@ -69,26 +96,55 @@ pub enum OpCode {
     Jump(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
-    JumpIfLocalLtImm { slot: u16, imm: i16, target: u32 },
-    JumpIfLocalGeImm { slot: u16, imm: i16, target: u32 },
-    JumpIfLocalGeLocal { a_slot: u16, b_slot: u16, target: u32 },
-    JumpIfLocalGtLocal { a_slot: u16, b_slot: u16, target: u32 },
+    JumpIfLocalLtImm {
+        slot: u16,
+        imm: i16,
+        target: u32,
+    },
+    JumpIfLocalGeImm {
+        slot: u16,
+        imm: i16,
+        target: u32,
+    },
+    JumpIfLocalGeLocal {
+        a_slot: u16,
+        b_slot: u16,
+        target: u32,
+    },
+    JumpIfLocalGtLocal {
+        a_slot: u16,
+        b_slot: u16,
+        target: u32,
+    },
 
     // Collections & OOP
     MakeArray(u16),
     MakeArrayFill,
     ArrayGet,
     ArraySet,
-    NewObject { class_id: u16, argc: u8 },
+    NewObject {
+        class_id: u16,
+        argc: u8,
+    },
 
     // Calls & Intrinsics
-    CallDirect { func_id: u16, argc: u8 },
-    CallMethod { method_sym: u16, argc: u8 },
+    CallDirect {
+        func_id: u16,
+        argc: u8,
+    },
+    CallMethod {
+        method_sym: u16,
+        argc: u8,
+    },
     MathUnary(MathOp),
     ClockMonotonic,
     BuildString(u16),
     Sprintf(u8),
-    Print { newline: bool, inspect: bool, argc: u8 },
+    Print {
+        newline: bool,
+        inspect: bool,
+        argc: u8,
+    },
 
     Dup,
     Pop,
@@ -224,7 +280,10 @@ impl BytecodeModule {
                 b_slot,
                 target,
             } => {
-                format!("JMP_LOC_GE_LOC  r{} >= r{} -> {:04}", a_slot, b_slot, target)
+                format!(
+                    "JMP_LOC_GE_LOC  r{} >= r{} -> {:04}",
+                    a_slot, b_slot, target
+                )
             }
             OpCode::JumpIfLocalGtLocal {
                 a_slot,

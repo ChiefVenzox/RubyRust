@@ -10,8 +10,8 @@ fn assert_all_engines_match(name: &str, ruby_src: &str) {
         eval_vm_capture(ruby_src).unwrap_or_else(|e| panic!("[{}] VM failed: {}", name, e));
 
     // 2. Compile & Run via RubyRust AOT Native
-    let rust_src =
-        transpile_to_rust(ruby_src).unwrap_or_else(|e| panic!("[{}] AOT codegen failed: {}", name, e));
+    let rust_src = transpile_to_rust(ruby_src)
+        .unwrap_or_else(|e| panic!("[{}] AOT codegen failed: {}", name, e));
     let cache_dir = format!("target/test-cache-{}", name);
     let cache = BinaryCache::new(&cache_dir).unwrap();
     let (_, rs_path, bin_path, _) = cache.lookup_or_paths(&rust_src);
@@ -19,7 +19,11 @@ fn assert_all_engines_match(name: &str, ruby_src: &str) {
     invoke_rustc(&rs_path, &bin_path)
         .unwrap_or_else(|e| panic!("[{}] rustc failed:\n{}\nSource:\n{}", name, e, rust_src));
     let aot_proc = Command::new(&bin_path).output().unwrap();
-    assert!(aot_proc.status.success(), "[{}] AOT binary exited non-zero", name);
+    assert!(
+        aot_proc.status.success(),
+        "[{}] AOT binary exited non-zero",
+        name
+    );
     let aot_out = String::from_utf8_lossy(&aot_proc.stdout).into_owned();
 
     assert_eq!(

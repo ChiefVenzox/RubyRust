@@ -8,10 +8,10 @@
 
 | Workload | CRuby (median) | RubyRust VM | RubyRust AOT | VM Speedup | AOT Speedup | CRuby RSS | AOT RSS | Verified Output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Fibonacci(35) Recursive** | 1377.65 ms | 1247.63 ms | **38.89 ms** | **1.10x** | **35.43x** | 20.5 MB | 9.2 MB | `fib(35) = 9227465` ✓ |
-| **Mandelbrot 400x400** | 2732.66 ms | 2457.95 ms | **94.62 ms** | **1.11x** | **28.88x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **Prime Sieve (5,000,000)** | 975.14 ms | 637.57 ms | **75.71 ms** | **1.53x** | **12.88x** | 58.6 MB | 9.1 MB | `primes(<=5000000) = 348513` ✓ |
-| **N-Body Physics (200k)** | 2505.18 ms | 2879.65 ms | **57.67 ms** | **0.87x** | **43.44x** | 20.6 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **Quicksort (250k Ints)** | 440.99 ms | 377.44 ms | **49.58 ms** | **1.17x** | **8.90x** | 22.5 MB | 9.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **OOP Particles (2M Calls)** | 660.56 ms | 510.63 ms | **16.82 ms** | **1.29x** | **39.27x** | 21.4 MB | 9.2 MB | `particles_ke = 2485841.4837` ✓ |
-| **Geometric Mean** | **1.00x** | — | — | **1.16x** | **24.18x** | — | — | **100% Match** |
+| **Fibonacci(35) Recursive** | 1340.70 ms | 1196.16 ms | **46.42 ms** | **1.12x** | **28.88x** | 20.5 MB | 9.1 MB | `fib(35) = 9227465` ✓ |
+| **Mandelbrot 400x400** | 2688.27 ms | 2395.74 ms | **87.54 ms** | **1.12x** | **30.71x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **Prime Sieve (5,000,000)** | 910.78 ms | 619.53 ms | **72.32 ms** | **1.47x** | **12.59x** | 58.8 MB | 9.2 MB | `primes(<=5000000) = 348513` ✓ |
+| **N-Body Physics (200k)** | 2458.68 ms | 2792.04 ms | **53.24 ms** | **0.88x** | **46.18x** | 20.5 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **Quicksort (250k Ints)** | 445.71 ms | 407.34 ms | **53.29 ms** | **1.09x** | **8.36x** | 22.5 MB | 9.2 MB | `quicksort(250k) = 1074856771` ✓ |
+| **OOP Particles (2M Calls)** | 645.96 ms | 528.02 ms | **17.44 ms** | **1.22x** | **37.05x** | 21.4 MB | 9.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **Geometric Mean** | **1.00x** | — | — | **1.14x** | **23.30x** | — | — | **100% Match** |
