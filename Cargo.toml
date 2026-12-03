@@ -1,0 +1,24 @@
+[package]
+name = "rubyrust"
+version = "0.1.0"
+edition = "2021"
+authors = ["Hakan Batuhan Kaba"]
+license = "MIT"
+description = "Hybrid Ruby Bytecode Virtual Machine & Type-Specializing Ahead-of-Time (AOT) Native Rust Compiler"
+repository = "https://github.com/ChiefVenzox/RubyRust"
+readme = "README.md"
+keywords = ["ruby", "compiler", "vm", "transpiler", "benchmark"]
+categories = ["compilers", "command-line-utilities"]
+
+[[bin]]
+name = "rubyrust"
+path = "src/main.rs"
+
+[lib]
+name = "rubyrust"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

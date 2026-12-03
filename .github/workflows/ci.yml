@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-verify-parity:
+    name: Build, Test & CRuby Parity (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify Ruby & Rust versions
+        run: |
+          rustc --version
+          cargo --version
+          ruby --version
+
+      - name: Build RubyRust (release)
+        run: cargo build --release
+
+      - name: Run unit & CRuby/VM/AOT parity integration tests
+        run: cargo test --release
+
+      - name: Smoke-check benchmark suite parity (1 run)
+        run: ./target/release/rubyrust bench --runs 1

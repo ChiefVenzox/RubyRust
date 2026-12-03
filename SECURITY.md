@@ -2,20 +2,22 @@
 
 ## Supported Versions
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+The following versions of **RubyRust** receive active security updates:
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+| `0.1.x` | :white_check_mark: |
+
+## Security Model & Supply Chain
+
+- **Zero External Runtime Crate Dependencies**: `rubyrust` is implemented entirely against the Rust standard library (`std`), eliminating third-party transitive crate supply-chain exposure.
+- **Memory Safety**: Both the `RubyRust` compiler/VM and all generated Ahead-of-Time (AOT) Rust binaries compile without `unsafe` blocks.
+- **Deterministic Build Cache**: Content-addressable native artifacts in `.rubyrust-cache/` are keyed by FIPS 180-4 SHA-256 digests of the generated Rust IR.
 
 ## Reporting a Vulnerability
 
-Use this section to tell people how to report a vulnerability.
+If you discover a memory-safety issue, compiler code-generation soundness bug, or VM sandbox escape:
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+1. Please open a private [GitHub Security Advisory](https://github.com/ChiefVenzox/RubyRust/security/advisories/new) rather than a public issue.
+2. Include a minimal `.rb` reproduction script, platform details (`uname -a`, `rustc --version`), and expected vs. observed behavior.
+3. You can expect an initial acknowledgment within 72 hours.
