@@ -40,7 +40,18 @@ fn assert_v02_parity(name: &str, ruby_src: &str) {
             name,
             String::from_utf8_lossy(&cruby_proc.stderr)
         );
-        let cruby_out = String::from_utf8_lossy(&cruby_proc.stdout).into_owned();
+        let raw_cruby = String::from_utf8_lossy(&cruby_proc.stdout).into_owned();
+        // Ruby 3.4+ changed `Hash#inspect` spacing from `{"a"=>1}` (Ruby <=3.3) to `{"a" => 1}`.
+        let spaced_hash_inspect = Command::new("ruby")
+            .args(["-e", "p({\"a\"=>1})"])
+            .output()
+            .map(|o| o.stdout.as_slice() == b"{\"a\" => 1}\n")
+            .unwrap_or(false);
+        let cruby_out = if spaced_hash_inspect {
+            raw_cruby.replace(" => ", "=>")
+        } else {
+            raw_cruby
+        };
         assert_eq!(cruby_out, vm_out, "[{}] CRuby vs VM stdout mismatch!", name);
         assert_eq!(
             cruby_out, aot_out,
