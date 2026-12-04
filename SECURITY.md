@@ -6,6 +6,7 @@ The following versions of **RubyRust** receive active security updates:
 
 | Version | Supported          |
 | ------- | ------------------ |
+| `0.2.x` | :white_check_mark: |
 | `0.1.x` | :white_check_mark: |
 
 ## Security Model & Supply Chain

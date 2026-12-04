@@ -104,7 +104,10 @@ impl Lexer {
                     }
                 }
                 if name.is_empty() {
-                    return Err(format!("Line {}:{}: Expected identifier after '@'", line, col));
+                    return Err(format!(
+                        "Line {}:{}: Expected identifier after '@'",
+                        line, col
+                    ));
                 }
                 tokens.push(Token::new(TokenKind::IVar(name), line, col, space_before));
                 continue;
@@ -119,7 +122,9 @@ impl Lexer {
                     continue;
                 }
                 if let Some(nc) = self.peek_next() {
-                    if (nc.is_ascii_alphabetic() || nc == '_') && ! matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Question)) {
+                    if (nc.is_ascii_alphabetic() || nc == '_')
+                        && !matches!(tokens.last().map(|t| &t.kind), Some(TokenKind::Question))
+                    {
                         self.advance();
                         let mut sym = String::new();
                         while let Some(ch) = self.peek() {
@@ -157,6 +162,27 @@ impl Lexer {
                         self.advance();
                     }
                 }
+                // Hash symbol-key label `key:` (when immediately followed by single `:` and not inside ternary `? ... :`)
+                if self.peek() == Some(':') && self.peek_next() != Some(':') {
+                    let in_ternary = tokens
+                        .iter()
+                        .rev()
+                        .take_while(|t| {
+                            !matches!(
+                                t.kind,
+                                TokenKind::Newline
+                                    | TokenKind::Semi
+                                    | TokenKind::LBrace
+                                    | TokenKind::Comma
+                            )
+                        })
+                        .any(|t| t.kind == TokenKind::Question);
+                    if !in_ternary {
+                        self.advance(); // consume `:`
+                        tokens.push(Token::new(TokenKind::Label(ident), line, col, space_before));
+                        continue;
+                    }
+                }
                 let kind = match ident.as_str() {
                     "def" => TokenKind::Def,
                     "class" => TokenKind::Class,
@@ -165,6 +191,8 @@ impl Lexer {
                     "elsif" => TokenKind::Elsif,
                     "else" => TokenKind::Else,
                     "unless" => TokenKind::Unless,
+                    "case" => TokenKind::Case,
+                    "when" => TokenKind::When,
                     "while" => TokenKind::While,
                     "until" => TokenKind::Until,
                     "for" => TokenKind::For,
@@ -468,14 +496,17 @@ impl Lexer {
         }
 
         if is_float {
-            let val: f64 = num_str
-                .parse()
-                .map_err(|e| format!("Line {}:{}: Invalid float '{}': {}", line, col, num_str, e))?;
+            let val: f64 = num_str.parse().map_err(|e| {
+                format!("Line {}:{}: Invalid float '{}': {}", line, col, num_str, e)
+            })?;
             Ok(Token::new(TokenKind::Float(val), line, col, space_before))
         } else {
-            let val: i64 = num_str
-                .parse()
-                .map_err(|e| format!("Line {}:{}: Invalid integer '{}': {}", line, col, num_str, e))?;
+            let val: i64 = num_str.parse().map_err(|e| {
+                format!(
+                    "Line {}:{}: Invalid integer '{}': {}",
+                    line, col, num_str, e
+                )
+            })?;
             Ok(Token::new(TokenKind::Int(val), line, col, space_before))
         }
     }
@@ -539,7 +570,10 @@ impl Lexer {
                         self.advance();
                     }
                     None => {
-                        return Err(format!("Line {}:{}: Unterminated escape in string", line, col));
+                        return Err(format!(
+                            "Line {}:{}: Unterminated escape in string",
+                            line, col
+                        ));
                     }
                 }
             } else if c == '#' && self.peek_next() == Some('{') {
@@ -589,7 +623,10 @@ impl Lexer {
             }
         }
 
-        Err(format!("Line {}:{}: Unterminated string literal", line, col))
+        Err(format!(
+            "Line {}:{}: Unterminated string literal",
+            line, col
+        ))
     }
 
     fn lex_single_string(
@@ -696,6 +733,8 @@ fn is_continuation_token(kind: &TokenKind) -> bool {
             | TokenKind::PercentEq
             | TokenKind::Comma
             | TokenKind::Dot
+            | TokenKind::FatArrow
+            | TokenKind::Label(_)
             | TokenKind::And
             | TokenKind::Or
     )

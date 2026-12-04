@@ -1,6 +1,7 @@
 use crate::bytecode::*;
 use crate::value::*;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::time::Instant;
@@ -9,6 +10,7 @@ const QNAN_PREFIX: u64 = 0xfff8_0000_0000_0000;
 const TAG_MASK: u64 = 0xffff_0000_0000_0000;
 const PAYLOAD48: u64 = 0x0000_ffff_ffff_ffff;
 
+const TAG_HASH: u64 = 0xfff8_0000_0000_0000;
 const TAG_INT: u64 = 0xfff9_0000_0000_0000;
 const TAG_BOOL: u64 = 0xfffa_0000_0000_0000;
 const TAG_NIL: u64 = 0xfffb_0000_0000_0000;
@@ -94,6 +96,39 @@ struct VmObj {
     fields: Vec<Val>,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum VmHashKey {
+    Int(i64),
+    FloatBits(u64),
+    Bool(bool),
+    Nil,
+    Str(String),
+    Obj(u32),
+    Hash(u32),
+    Arr(Vec<VmHashKey>),
+}
+
+#[derive(Default)]
+struct VmHash {
+    int_index: HashMap<i64, usize>,
+    str_index: HashMap<String, usize>,
+    other_index: HashMap<VmHashKey, usize>,
+    entries: Vec<Option<(Val, Val)>>,
+    len: usize,
+}
+
+impl VmHash {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            int_index: HashMap::new(),
+            str_index: HashMap::new(),
+            other_index: HashMap::new(),
+            entries: Vec::with_capacity(cap),
+            len: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct CallFrame {
     func_id: u16,
@@ -109,6 +144,7 @@ pub struct VM {
     globals: Vec<Val>,
     strings: Vec<String>,
     arrays: Vec<Vec<Val>>,
+    hashes: Vec<VmHash>,
     objects: Vec<VmObj>,
     big_ints: Vec<i64>,
     boot_instant: Instant,
@@ -122,6 +158,7 @@ impl VM {
             globals: Vec::new(),
             strings: Vec::with_capacity(256),
             arrays: Vec::with_capacity(256),
+            hashes: Vec::with_capacity(64),
             objects: Vec::with_capacity(1024),
             big_ints: Vec::new(),
             boot_instant: Instant::now(),
@@ -178,6 +215,112 @@ impl VM {
     }
 
     #[inline]
+    fn alloc_hash(&mut self, h: VmHash) -> Val {
+        let id = self.hashes.len() as u64;
+        self.hashes.push(h);
+        Val(TAG_HASH | id)
+    }
+
+    fn make_other_hash_key(&self, k: Val) -> VmHashKey {
+        if let Some(iv) = self.get_int(k) {
+            return VmHashKey::Int(iv);
+        }
+        if k.is_float() {
+            let f = k.as_f64_unchecked();
+            let bits = if f == 0.0 {
+                0.0f64.to_bits()
+            } else {
+                f.to_bits()
+            };
+            return VmHashKey::FloatBits(bits);
+        }
+        match k.tag() {
+            TAG_BOOL => VmHashKey::Bool(k.0 == VAL_TRUE.0),
+            TAG_NIL => VmHashKey::Nil,
+            TAG_STR => VmHashKey::Str(self.strings[k.payload_u32()].clone()),
+            TAG_OBJ => VmHashKey::Obj(k.payload_u32() as u32),
+            TAG_HASH => VmHashKey::Hash(k.payload_u32() as u32),
+            TAG_ARR => {
+                let items = self.arrays[k.payload_u32()]
+                    .iter()
+                    .map(|&x| self.make_other_hash_key(x))
+                    .collect();
+                VmHashKey::Arr(items)
+            }
+            _ => VmHashKey::Nil,
+        }
+    }
+
+    #[inline]
+    fn hash_find_slot(&self, hid: usize, k: Val) -> Option<usize> {
+        let h = &self.hashes[hid];
+        if let Some(iv) = self.get_int(k) {
+            h.int_index.get(&iv).copied()
+        } else if k.tag() == TAG_STR {
+            let s = self.strings[k.payload_u32()].as_str();
+            h.str_index.get(s).copied()
+        } else {
+            let ok = self.make_other_hash_key(k);
+            h.other_index.get(&ok).copied()
+        }
+    }
+
+    #[inline]
+    fn hash_get(&self, hid: usize, k: Val) -> Option<Val> {
+        let slot = self.hash_find_slot(hid, k)?;
+        self.hashes[hid].entries[slot].map(|(_, v)| v)
+    }
+
+    #[inline]
+    fn hash_set(&mut self, hid: usize, k: Val, v: Val) {
+        if let Some(slot) = self.hash_find_slot(hid, k) {
+            if let Some((orig_k, _)) = self.hashes[hid].entries[slot] {
+                self.hashes[hid].entries[slot] = Some((orig_k, v));
+                return;
+            }
+        }
+        if let Some(iv) = self.get_int(k) {
+            let h = &mut self.hashes[hid];
+            let slot = h.entries.len();
+            h.entries.push(Some((k, v)));
+            h.int_index.insert(iv, slot);
+            h.len += 1;
+        } else if k.tag() == TAG_STR {
+            let s = self.strings[k.payload_u32()].clone();
+            let h = &mut self.hashes[hid];
+            let slot = h.entries.len();
+            h.entries.push(Some((k, v)));
+            h.str_index.insert(s, slot);
+            h.len += 1;
+        } else {
+            let ok = self.make_other_hash_key(k);
+            let h = &mut self.hashes[hid];
+            let slot = h.entries.len();
+            h.entries.push(Some((k, v)));
+            h.other_index.insert(ok, slot);
+            h.len += 1;
+        }
+    }
+
+    fn hash_delete(&mut self, hid: usize, k: Val) -> Option<Val> {
+        let slot = if let Some(iv) = self.get_int(k) {
+            self.hashes[hid].int_index.remove(&iv)
+        } else if k.tag() == TAG_STR {
+            let s = self.strings[k.payload_u32()].clone();
+            self.hashes[hid].str_index.remove(&s)
+        } else {
+            let ok = self.make_other_hash_key(k);
+            self.hashes[hid].other_index.remove(&ok)
+        }?;
+        let h = &mut self.hashes[hid];
+        let old = h.entries[slot].take();
+        if old.is_some() {
+            h.len -= 1;
+        }
+        old.map(|(_, v)| v)
+    }
+
+    #[inline]
     fn alloc_obj(&mut self, class_id: u16, num_fields: usize) -> Val {
         let id = self.objects.len() as u64;
         self.objects.push(VmObj {
@@ -210,6 +353,7 @@ impl VM {
         self.frames.clear();
         self.strings.clear();
         self.arrays.clear();
+        self.hashes.clear();
         self.objects.clear();
         self.big_ints.clear();
         self.globals.clear();
@@ -369,12 +513,12 @@ impl VM {
                 OpCode::ArrayGetLocal { arr_slot, idx_slot } => {
                     let arr_v = self.stack[base + arr_slot as usize];
                     let idx_v = self.stack[base + idx_slot as usize];
-                    let idx = if idx_v.is_inline_int() {
-                        idx_v.inline_int()
-                    } else {
-                        self.get_int(idx_v).ok_or("Index must be Integer")?
-                    };
                     if arr_v.tag() == TAG_ARR {
+                        let idx = if idx_v.is_inline_int() {
+                            idx_v.inline_int()
+                        } else {
+                            self.get_int(idx_v).ok_or("Index must be Integer")?
+                        };
                         let slice = &self.arrays[arr_v.payload_u32()];
                         let ridx = if idx >= 0 {
                             idx as usize
@@ -383,7 +527,12 @@ impl VM {
                         };
                         self.stack[sp] = slice.get(ridx).copied().unwrap_or(VAL_NIL);
                         sp += 1;
+                    } else if arr_v.tag() == TAG_HASH {
+                        self.stack[sp] =
+                            self.hash_get(arr_v.payload_u32(), idx_v).unwrap_or(VAL_NIL);
+                        sp += 1;
                     } else if arr_v.tag() == TAG_STR {
+                        let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let s = &self.strings[arr_v.payload_u32()];
                         let chars: Vec<char> = s.chars().collect();
                         let ridx = resolve_index(chars.len(), idx);
@@ -403,12 +552,12 @@ impl VM {
                     let val = self.stack[sp];
                     let arr_v = self.stack[base + arr_slot as usize];
                     let idx_v = self.stack[base + idx_slot as usize];
-                    let idx = if idx_v.is_inline_int() {
-                        idx_v.inline_int()
-                    } else {
-                        self.get_int(idx_v).ok_or("Index must be Integer")?
-                    };
                     if arr_v.tag() == TAG_ARR {
+                        let idx = if idx_v.is_inline_int() {
+                            idx_v.inline_int()
+                        } else {
+                            self.get_int(idx_v).ok_or("Index must be Integer")?
+                        };
                         let vec = &mut self.arrays[arr_v.payload_u32()];
                         let ridx = if idx >= 0 {
                             idx as usize
@@ -419,8 +568,10 @@ impl VM {
                             vec.resize(ridx + 1, VAL_NIL);
                         }
                         vec[ridx] = val;
+                    } else if arr_v.tag() == TAG_HASH {
+                        self.hash_set(arr_v.payload_u32(), idx_v, val);
                     } else {
-                        return Err("TypeError: '[]=' on non-Array".to_string());
+                        return Err("TypeError: '[]=' on non-Array/Hash".to_string());
                     }
                 }
 
@@ -750,16 +901,66 @@ impl VM {
                     self.stack[sp] = self.alloc_arr(elems);
                     sp += 1;
                 }
+                OpCode::MakeRangeArray { inclusive } => {
+                    let end_val = self.stack[sp - 1];
+                    let start_val = self.stack[sp - 2];
+                    sp -= 2;
+                    let a = self
+                        .get_int(start_val)
+                        .ok_or("Range start must be Integer")?;
+                    let b = self.get_int(end_val).ok_or("Range end must be Integer")?;
+                    let upper = if inclusive { b.saturating_add(1) } else { b };
+                    let cap = if upper > a { (upper - a) as usize } else { 0 };
+                    let mut elems = Vec::with_capacity(cap);
+                    let mut cur = a;
+                    while cur < upper {
+                        elems.push(self.box_int(cur));
+                        cur += 1;
+                    }
+                    self.stack[sp] = self.alloc_arr(elems);
+                    sp += 1;
+                }
+                OpCode::MakeHash(count) => {
+                    let n = count as usize;
+                    let total = n * 2;
+                    let start_idx = sp - total;
+                    let pairs: Vec<(Val, Val)> = (0..n)
+                        .map(|i| {
+                            (
+                                self.stack[start_idx + i * 2],
+                                self.stack[start_idx + i * 2 + 1],
+                            )
+                        })
+                        .collect();
+                    sp -= total;
+                    let hid_val = self.alloc_hash(VmHash::with_capacity(n));
+                    let hid = hid_val.payload_u32();
+                    for (k, v) in pairs {
+                        self.hash_set(hid, k, v);
+                    }
+                    self.stack[sp] = hid_val;
+                    sp += 1;
+                }
+                OpCode::ArrayPushLocal(arr_slot) => {
+                    sp -= 1;
+                    let val = self.stack[sp];
+                    let arr_v = self.stack[base + arr_slot as usize];
+                    self.arrays[arr_v.payload_u32()].push(val);
+                }
                 OpCode::ArrayGet => {
                     sp -= 1;
                     let idx_v = self.stack[sp];
                     let obj_v = self.stack[sp - 1];
-                    let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                     if obj_v.tag() == TAG_ARR {
+                        let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let slice = &self.arrays[obj_v.payload_u32()];
                         let ridx = resolve_index(slice.len(), idx);
                         self.stack[sp - 1] = slice.get(ridx).copied().unwrap_or(VAL_NIL);
+                    } else if obj_v.tag() == TAG_HASH {
+                        self.stack[sp - 1] =
+                            self.hash_get(obj_v.payload_u32(), idx_v).unwrap_or(VAL_NIL);
                     } else if obj_v.tag() == TAG_STR {
+                        let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let s = &self.strings[obj_v.payload_u32()];
                         let chars: Vec<char> = s.chars().collect();
                         let ridx = resolve_index(chars.len(), idx);
@@ -777,16 +978,18 @@ impl VM {
                     let idx_v = self.stack[sp - 2];
                     let obj_v = self.stack[sp - 3];
                     sp -= 3;
-                    let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                     if obj_v.tag() == TAG_ARR {
+                        let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let vec = &mut self.arrays[obj_v.payload_u32()];
                         let ridx = resolve_index(vec.len(), idx);
                         if ridx >= vec.len() {
                             vec.resize(ridx + 1, VAL_NIL);
                         }
                         vec[ridx] = val;
+                    } else if obj_v.tag() == TAG_HASH {
+                        self.hash_set(obj_v.payload_u32(), idx_v, val);
                     } else {
-                        return Err("TypeError: '[]=' on non-Array".to_string());
+                        return Err("TypeError: '[]=' on non-Array/Hash".to_string());
                     }
                 }
                 OpCode::NewObject { class_id, argc } => {
@@ -848,40 +1051,73 @@ impl VM {
                     let recv_idx = sp - 1 - argc as usize;
                     let recv = self.stack[recv_idx];
                     if recv.tag() == TAG_OBJ {
-                        let cid = self.objects[recv.payload_u32()].class_id;
-                        if let Some(Some(target_fid)) = module.classes[cid as usize]
+                        let oid = recv.payload_u32();
+                        let cid = self.objects[oid].class_id;
+                        match module.classes[cid as usize]
                             .vtable
                             .get(method_sym as usize)
+                            .copied()
+                            .unwrap_or(MethodEntry::None)
                         {
-                            self.frames.push(CallFrame {
-                                func_id: func_id as u16,
-                                ip,
-                                base,
-                            });
-                            func_id = *target_fid as usize;
-                            ip = 0;
-                            base = recv_idx;
-                            let nlocals = module.functions[func_id].num_locals as usize;
-                            if base + nlocals + 64 >= self.stack.len() {
-                                self.stack.resize(self.stack.len() * 2, VAL_NIL);
+                            MethodEntry::Getter(fslot) if argc == 0 => {
+                                self.stack[recv_idx] = self.objects[oid].fields[fslot as usize];
+                                continue;
                             }
-                            while sp < base + nlocals {
-                                self.stack[sp] = VAL_NIL;
-                                sp += 1;
+                            MethodEntry::Setter(fslot) if argc == 1 => {
+                                let val = self.stack[recv_idx + 1];
+                                self.objects[oid].fields[fslot as usize] = val;
+                                self.stack[recv_idx] = val;
+                                sp = recv_idx + 1;
+                                continue;
                             }
-                            continue;
-                        } else {
-                            return Err(format!(
-                                "NoMethodError: undefined method '{}' for {}",
-                                module.method_names[method_sym as usize],
-                                module.class_names[cid as usize]
-                            ));
+                            MethodEntry::Func(target_fid)
+                            | MethodEntry::Getter(target_fid)
+                            | MethodEntry::Setter(target_fid) => {
+                                // Note: Getter/Setter only fall through here if wrong argc; use actual func_id if needed
+                                if !matches!(
+                                    module.classes[cid as usize].vtable[method_sym as usize],
+                                    MethodEntry::Func(_)
+                                ) {
+                                    return Err(format!(
+                                        "ArgumentError: wrong number of arguments for '{}'",
+                                        module.method_names[method_sym as usize]
+                                    ));
+                                }
+                                self.frames.push(CallFrame {
+                                    func_id: func_id as u16,
+                                    ip,
+                                    base,
+                                });
+                                func_id = target_fid as usize;
+                                ip = 0;
+                                base = recv_idx;
+                                let nlocals = module.functions[func_id].num_locals as usize;
+                                if base + nlocals + 64 >= self.stack.len() {
+                                    self.stack.resize(self.stack.len() * 2, VAL_NIL);
+                                }
+                                while sp < base + nlocals {
+                                    self.stack[sp] = VAL_NIL;
+                                    sp += 1;
+                                }
+                                continue;
+                            }
+                            MethodEntry::None => {
+                                return Err(format!(
+                                    "NoMethodError: undefined method '{}' for {}",
+                                    module.method_names[method_sym as usize],
+                                    module.class_names[cid as usize]
+                                ));
+                            }
                         }
                     }
 
                     let mname = module.method_names[method_sym as usize].as_str();
-                    let res =
-                        self.exec_builtin_method(mname, &mut sp, argc as usize, &module.class_names)?;
+                    let res = self.exec_builtin_method(
+                        mname,
+                        &mut sp,
+                        argc as usize,
+                        &module.class_names,
+                    )?;
                     self.stack[sp] = res;
                     sp += 1;
                 }
@@ -1089,7 +1325,26 @@ impl VM {
             let va = &self.arrays[a.payload_u32()];
             let vb = &self.arrays[b.payload_u32()];
             return va.len() == vb.len()
-                && va.iter().zip(vb.iter()).all(|(&x, &y)| self.vals_equal(x, y));
+                && va
+                    .iter()
+                    .zip(vb.iter())
+                    .all(|(&x, &y)| self.vals_equal(x, y));
+        }
+        if a.tag() == TAG_HASH && b.tag() == TAG_HASH {
+            let ha_id = a.payload_u32();
+            let hb_id = b.payload_u32();
+            if self.hashes[ha_id].len != self.hashes[hb_id].len {
+                return false;
+            }
+            for &(ka, va) in self.hashes[ha_id].entries.iter().flatten() {
+                let Some(vb) = self.hash_get(hb_id, ka) else {
+                    return false;
+                };
+                if !self.vals_equal(va, vb) {
+                    return false;
+                }
+            }
+            return true;
         }
         false
     }
@@ -1129,9 +1384,19 @@ impl VM {
                     .collect();
                 Value::Array(Rc::new(RefCell::new(items)))
             }
+            TAG_HASH => {
+                let pairs: Vec<(Value, Value)> = self.hashes[v.payload_u32()]
+                    .entries
+                    .iter()
+                    .flatten()
+                    .map(|&(k, val)| (self.to_public_value(k), self.to_public_value(val)))
+                    .collect();
+                Value::Hash(Rc::new(RefCell::new(pairs)))
+            }
             TAG_OBJ => {
                 let o = &self.objects[v.payload_u32()];
-                let fields: Vec<Value> = o.fields.iter().map(|&x| self.to_public_value(x)).collect();
+                let fields: Vec<Value> =
+                    o.fields.iter().map(|&x| self.to_public_value(x)).collect();
                 Value::Object(Rc::new(RefCell::new(ObjectInstance {
                     class_id: o.class_id,
                     fields,
@@ -1186,6 +1451,14 @@ impl VM {
                 let s = self.val_to_ruby_string(recv, class_names);
                 Ok(self.alloc_str(s))
             }
+            "to_a" => {
+                if recv.tag() == TAG_ARR {
+                    let cloned = self.arrays[recv.payload_u32()].clone();
+                    Ok(self.alloc_arr(cloned))
+                } else {
+                    Err("NoMethodError: to_a".to_string())
+                }
+            }
             "abs" => {
                 if let Some(iv) = self.get_int(recv) {
                     Ok(self.box_int(iv.abs()))
@@ -1206,19 +1479,61 @@ impl VM {
             "length" | "size" => {
                 if recv.tag() == TAG_ARR {
                     Ok(self.box_int(self.arrays[recv.payload_u32()].len() as i64))
+                } else if recv.tag() == TAG_HASH {
+                    Ok(self.box_int(self.hashes[recv.payload_u32()].len as i64))
                 } else if recv.tag() == TAG_STR {
                     Ok(self.box_int(self.strings[recv.payload_u32()].chars().count() as i64))
                 } else {
                     Err("NoMethodError: length".to_string())
                 }
             }
+            "count" => {
+                if recv.tag() == TAG_ARR {
+                    if args.is_empty() {
+                        Ok(self.box_int(self.arrays[recv.payload_u32()].len() as i64))
+                    } else {
+                        let target = args[0];
+                        let n = self.arrays[recv.payload_u32()]
+                            .iter()
+                            .filter(|&&x| self.vals_equal(x, target))
+                            .count() as i64;
+                        Ok(self.box_int(n))
+                    }
+                } else if recv.tag() == TAG_HASH {
+                    Ok(self.box_int(self.hashes[recv.payload_u32()].len as i64))
+                } else {
+                    Err("NoMethodError: count".to_string())
+                }
+            }
             "empty?" => {
                 if recv.tag() == TAG_ARR {
                     Ok(Val::from_bool(self.arrays[recv.payload_u32()].is_empty()))
+                } else if recv.tag() == TAG_HASH {
+                    Ok(Val::from_bool(self.hashes[recv.payload_u32()].len == 0))
                 } else if recv.tag() == TAG_STR {
                     Ok(Val::from_bool(self.strings[recv.payload_u32()].is_empty()))
                 } else {
                     Err("NoMethodError: empty?".to_string())
+                }
+            }
+            "first" => {
+                if recv.tag() == TAG_ARR {
+                    Ok(self.arrays[recv.payload_u32()]
+                        .first()
+                        .copied()
+                        .unwrap_or(VAL_NIL))
+                } else {
+                    Err("NoMethodError: first".to_string())
+                }
+            }
+            "last" => {
+                if recv.tag() == TAG_ARR {
+                    Ok(self.arrays[recv.payload_u32()]
+                        .last()
+                        .copied()
+                        .unwrap_or(VAL_NIL))
+                } else {
+                    Err("NoMethodError: last".to_string())
                 }
             }
             "push" => {
@@ -1234,6 +1549,64 @@ impl VM {
                     Ok(self.arrays[recv.payload_u32()].pop().unwrap_or(VAL_NIL))
                 } else {
                     Err("NoMethodError: pop".to_string())
+                }
+            }
+            "keys" => {
+                if recv.tag() == TAG_HASH {
+                    let ks: Vec<Val> = self.hashes[recv.payload_u32()]
+                        .entries
+                        .iter()
+                        .flatten()
+                        .map(|&(k, _)| k)
+                        .collect();
+                    Ok(self.alloc_arr(ks))
+                } else {
+                    Err("NoMethodError: keys".to_string())
+                }
+            }
+            "values" => {
+                if recv.tag() == TAG_HASH {
+                    let vs: Vec<Val> = self.hashes[recv.payload_u32()]
+                        .entries
+                        .iter()
+                        .flatten()
+                        .map(|&(_, v)| v)
+                        .collect();
+                    Ok(self.alloc_arr(vs))
+                } else {
+                    Err("NoMethodError: values".to_string())
+                }
+            }
+            "fetch" => {
+                if recv.tag() == TAG_HASH {
+                    let key = *args.first().ok_or("ArgumentError: fetch expects key")?;
+                    if let Some(v) = self.hash_get(recv.payload_u32(), key) {
+                        Ok(v)
+                    } else if let Some(&def_val) = args.get(1) {
+                        Ok(def_val)
+                    } else {
+                        Err("KeyError: key not found".to_string())
+                    }
+                } else {
+                    Err("NoMethodError: fetch".to_string())
+                }
+            }
+            "delete" => {
+                if recv.tag() == TAG_HASH {
+                    let key = *args.first().ok_or("ArgumentError: delete expects key")?;
+                    Ok(self.hash_delete(recv.payload_u32(), key).unwrap_or(VAL_NIL))
+                } else {
+                    Err("NoMethodError: delete".to_string())
+                }
+            }
+            "key?" | "has_key?" | "member?" => {
+                if recv.tag() == TAG_HASH {
+                    let needle = args.first().copied().unwrap_or(VAL_NIL);
+                    Ok(Val::from_bool(
+                        self.hash_find_slot(recv.payload_u32(), needle).is_some(),
+                    ))
+                } else {
+                    Err(format!("NoMethodError: {}", mname))
                 }
             }
             "sum" => {
@@ -1335,6 +1708,10 @@ impl VM {
                         .iter()
                         .any(|&x| self.vals_equal(x, needle));
                     Ok(Val::from_bool(found))
+                } else if recv.tag() == TAG_HASH {
+                    Ok(Val::from_bool(
+                        self.hash_find_slot(recv.payload_u32(), needle).is_some(),
+                    ))
                 } else if recv.tag() == TAG_STR {
                     let ns = self.val_to_ruby_string(needle, class_names);
                     let found = self.strings[recv.payload_u32()].contains(&ns);

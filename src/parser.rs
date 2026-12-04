@@ -87,7 +87,9 @@ impl Parser {
                                 s
                             }
                             _ => {
-                                return Err(self.err("Expected symbol or identifier in attr_accessor/attr_reader"));
+                                return Err(self.err(
+                                    "Expected symbol or identifier in attr_accessor/attr_reader",
+                                ));
                             }
                         };
 
@@ -129,7 +131,9 @@ impl Parser {
                     methods.push(method);
                 }
                 _ => {
-                    return Err(self.err("Expected 'def', 'attr_accessor', 'attr_reader', or 'end' inside class"));
+                    return Err(self.err(
+                        "Expected 'def', 'attr_accessor', 'attr_reader', or 'end' inside class",
+                    ));
                 }
             }
             self.skip_separators();
@@ -207,6 +211,7 @@ impl Parser {
         match &self.peek().kind {
             TokenKind::If => self.parse_if(false),
             TokenKind::Unless => self.parse_if(true),
+            TokenKind::Case => self.parse_case(),
             TokenKind::While => self.parse_while(false),
             TokenKind::Until => self.parse_while(true),
             TokenKind::For => self.parse_for(),
@@ -259,6 +264,76 @@ impl Parser {
         } else {
             Ok(stmt)
         }
+    }
+
+    fn parse_case(&mut self) -> Result<Stmt, String> {
+        self.expect(&TokenKind::Case)?;
+        let subject = if self.at_stmt_end() || self.peek().kind == TokenKind::When {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
+        self.skip_separators();
+
+        let mut when_branches = Vec::new();
+        while self.peek().kind == TokenKind::When {
+            self.advance(); // consume `when`
+            let mut patterns = Vec::new();
+            loop {
+                let first = self.parse_expr()?;
+                let pat = if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotDot) {
+                    let inclusive = self.peek().kind == TokenKind::DotDot;
+                    self.advance();
+                    let end = self.parse_expr()?;
+                    Expr::RangeToArray {
+                        start: Box::new(first),
+                        end: Box::new(end),
+                        inclusive,
+                    }
+                } else {
+                    first
+                };
+                patterns.push(pat);
+                if self.peek().kind == TokenKind::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "then") {
+                self.advance();
+            }
+            self.skip_separators();
+
+            let mut body = Vec::new();
+            while !self.is_eof()
+                && !matches!(
+                    self.peek().kind,
+                    TokenKind::When | TokenKind::Else | TokenKind::End
+                )
+            {
+                body.push(self.parse_stmt()?);
+                self.skip_separators();
+            }
+            when_branches.push((patterns, body));
+        }
+
+        let mut else_body = Vec::new();
+        if self.peek().kind == TokenKind::Else {
+            self.advance();
+            self.skip_separators();
+            while !self.is_eof() && self.peek().kind != TokenKind::End {
+                else_body.push(self.parse_stmt()?);
+                self.skip_separators();
+            }
+        }
+
+        self.expect(&TokenKind::End)?;
+        Ok(Stmt::Case {
+            subject,
+            when_branches,
+            else_body,
+        })
     }
 
     fn parse_if(&mut self, invert: bool) -> Result<Stmt, String> {
@@ -402,15 +477,15 @@ impl Parser {
     }
 
     fn parse_expr_or_assign_or_block_stmt(&mut self) -> Result<Stmt, String> {
-        // Check for `(start..end).each do |v| ... end` or `(start...end).each do |v| ... end`
+        // Check for `(start..end).each do/{ |v| ... end/}`
         if let Some(range_stmt) = self.try_parse_range_each_stmt()? {
             return Ok(range_stmt);
         }
 
         let expr = self.parse_expr()?;
 
-        // Check for Ruby block iterator: `<receiver>.times do |i| ... end` or `<receiver>.each do |x| ... end`
-        if self.peek().kind == TokenKind::Do {
+        // Check for Ruby block iterator: `<receiver>.times` or `<receiver>.each` with `do ... end` or `{ ... }`
+        if matches!(self.peek().kind, TokenKind::Do | TokenKind::LBrace) {
             if let Expr::MethodCall {
                 receiver,
                 method,
@@ -420,7 +495,12 @@ impl Parser {
                 if args.is_empty() && (method == "times" || method == "each") {
                     let is_times = method == "times";
                     let recv_expr = (**receiver).clone();
-                    self.advance(); // consume `do`
+                    let close_tok = if self.peek().kind == TokenKind::LBrace {
+                        TokenKind::RBrace
+                    } else {
+                        TokenKind::End
+                    };
+                    self.advance(); // consume `do` or `{`
                     let block_var = if self.peek().kind == TokenKind::Pipe {
                         self.advance();
                         let v = self.expect_ident()?;
@@ -432,11 +512,11 @@ impl Parser {
                     };
                     self.skip_separators();
                     let mut body = Vec::new();
-                    while !self.is_eof() && self.peek().kind != TokenKind::End {
+                    while !self.is_eof() && self.peek().kind != close_tok {
                         body.push(self.parse_stmt()?);
                         self.skip_separators();
                     }
-                    self.expect(&TokenKind::End)?;
+                    self.expect(&close_tok)?;
                     if is_times {
                         return Ok(Stmt::ForRange {
                             var: block_var,
@@ -469,9 +549,30 @@ impl Parser {
 
         if let Some(compound_op) = assign_op {
             self.advance();
-            let rhs = self.parse_expr()?;
             let target = expr_to_assign_target(&expr)
                 .ok_or_else(|| self.err("Invalid assignment left-hand side"))?;
+            if compound_op.is_none() {
+                if let AssignTarget::Var(vname) = &target {
+                    if !is_constant_name(vname)
+                        && matches!(
+                            self.peek().kind,
+                            TokenKind::If | TokenKind::Unless | TokenKind::Case
+                        )
+                    {
+                        let branch_stmt = match self.peek().kind {
+                            TokenKind::If => self.parse_if(false)?,
+                            TokenKind::Unless => self.parse_if(true)?,
+                            TokenKind::Case => self.parse_case()?,
+                            _ => unreachable!(),
+                        };
+                        let mut lowered = Vec::with_capacity(1);
+                        assign_block_tail_to_var(branch_stmt, vname, &mut lowered);
+                        let stmt = lowered.pop().unwrap();
+                        return self.maybe_wrap_modifier(stmt);
+                    }
+                }
+            }
+            let rhs = self.parse_expr()?;
             let value = if let Some(bop) = compound_op {
                 Expr::Binary {
                     op: bop,
@@ -533,11 +634,15 @@ impl Parser {
             return Ok(None);
         }
         self.advance(); // each
-        if self.peek().kind != TokenKind::Do {
-            self.pos = saved;
-            return Ok(None);
-        }
-        self.advance(); // do
+        let close_tok = match &self.peek().kind {
+            TokenKind::Do => TokenKind::End,
+            TokenKind::LBrace => TokenKind::RBrace,
+            _ => {
+                self.pos = saved;
+                return Ok(None);
+            }
+        };
+        self.advance(); // consume `do` or `{`
         let var = if self.peek().kind == TokenKind::Pipe {
             self.advance();
             let v = self.expect_ident()?;
@@ -549,11 +654,11 @@ impl Parser {
         };
         self.skip_separators();
         let mut body = Vec::new();
-        while !self.is_eof() && self.peek().kind != TokenKind::End {
+        while !self.is_eof() && self.peek().kind != close_tok {
             body.push(self.parse_stmt()?);
             self.skip_separators();
         }
-        self.expect(&TokenKind::End)?;
+        self.expect(&close_tok)?;
         Ok(Some(Stmt::ForRange {
             var,
             start,
@@ -796,6 +901,16 @@ impl Parser {
         let mut expr = self.parse_primary()?;
 
         loop {
+            // Support multi-line fluent `.method` chaining: `<expr>\n  .map { ... }`
+            if self.peek().kind == TokenKind::Newline
+                && matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(TokenKind::Dot)
+                )
+            {
+                self.advance();
+            }
+
             if self.peek().kind == TokenKind::LBracket && !self.peek().space_before {
                 self.advance();
                 let idx = self.parse_expr()?;
@@ -843,7 +958,7 @@ impl Parser {
                     self.expect(&TokenKind::RParen)?;
                 }
 
-                // Recognize `Array.new(len, val)` or `Array.new(len)`
+                // Recognize `Array.new(len, val)`, `Array.new(len)`, `Hash.new`
                 if let Expr::Var(cname) = &expr {
                     if cname == "Array" && member == "new" {
                         match args.len() {
@@ -871,6 +986,69 @@ impl Parser {
                             _ => {}
                         }
                     }
+                    if cname == "Hash" && member == "new" && args.is_empty() {
+                        expr = Expr::HashLit(vec![]);
+                        continue;
+                    }
+                }
+
+                if member == "to_a" && args.is_empty() && matches!(expr, Expr::RangeToArray { .. })
+                {
+                    continue;
+                }
+
+                // Functional Enumerable block calls: `map`/`collect`, `select`/`filter`, `reject`, `count`, `any?`, `all?`
+                if args.is_empty()
+                    && matches!(
+                        member.as_str(),
+                        "map"
+                            | "collect"
+                            | "select"
+                            | "filter"
+                            | "reject"
+                            | "count"
+                            | "any?"
+                            | "all?"
+                    )
+                    && matches!(self.peek().kind, TokenKind::LBrace | TokenKind::Do)
+                {
+                    let canonical = match member.as_str() {
+                        "collect" => "map".to_string(),
+                        "filter" => "select".to_string(),
+                        _ => member,
+                    };
+                    let close_tok = if self.peek().kind == TokenKind::LBrace {
+                        TokenKind::RBrace
+                    } else {
+                        TokenKind::End
+                    };
+                    self.advance(); // consume `{` or `do`
+                    let param = if self.peek().kind == TokenKind::Pipe {
+                        self.advance();
+                        let v = self.expect_ident()?;
+                        self.expect(&TokenKind::Pipe)?;
+                        v
+                    } else {
+                        self.anon_counter += 1;
+                        format!("__blk_{}", self.anon_counter)
+                    };
+                    self.skip_separators();
+                    let mut stmts = Vec::new();
+                    while !self.is_eof() && self.peek().kind != close_tok {
+                        stmts.push(self.parse_stmt()?);
+                        self.skip_separators();
+                    }
+                    self.expect(&close_tok)?;
+
+                    let (body, value) = self.split_block_body_and_value(stmts);
+                    expr = Expr::BlockCall {
+                        receiver: Box::new(expr),
+                        method: canonical,
+                        param,
+                        body,
+                        value: Box::new(value),
+                    };
+                    continue;
                 }
 
                 expr = Expr::MethodCall {
@@ -884,6 +1062,28 @@ impl Parser {
         }
 
         Ok(expr)
+    }
+
+    fn split_block_body_and_value(&mut self, mut stmts: Vec<Stmt>) -> (Vec<Stmt>, Expr) {
+        let Some(last) = stmts.pop() else {
+            return (stmts, Expr::Nil);
+        };
+        match last {
+            Stmt::Expr(e) => {
+                if matches!(&e, Expr::Call { name, .. } if name == "puts" || name == "print") {
+                    stmts.push(Stmt::Expr(e));
+                    (stmts, Expr::Nil)
+                } else {
+                    (stmts, e)
+                }
+            }
+            other => {
+                self.anon_counter += 1;
+                let res_var = format!("__blk_res_{}", self.anon_counter);
+                assign_block_tail_to_var(other, &res_var, &mut stmts);
+                (stmts, Expr::Var(res_var))
+            }
+        }
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {
@@ -945,8 +1145,20 @@ impl Parser {
             TokenKind::LParen => {
                 self.advance();
                 let inner = self.parse_expr()?;
-                self.expect(&TokenKind::RParen)?;
-                Ok(inner)
+                if matches!(self.peek().kind, TokenKind::DotDot | TokenKind::DotDotDot) {
+                    let inclusive = self.peek().kind == TokenKind::DotDot;
+                    self.advance();
+                    let end = self.parse_expr()?;
+                    self.expect(&TokenKind::RParen)?;
+                    Ok(Expr::RangeToArray {
+                        start: Box::new(inner),
+                        end: Box::new(end),
+                        inclusive,
+                    })
+                } else {
+                    self.expect(&TokenKind::RParen)?;
+                    Ok(inner)
+                }
             }
             TokenKind::LBracket => {
                 self.advance();
@@ -966,6 +1178,45 @@ impl Parser {
                 }
                 self.expect(&TokenKind::RBracket)?;
                 Ok(Expr::ArrayLit(elems))
+            }
+            TokenKind::LBrace => {
+                self.advance(); // consume `{`
+                self.skip_separators();
+                let mut entries = Vec::new();
+                if self.peek().kind != TokenKind::RBrace {
+                    loop {
+                        self.skip_separators();
+                        if self.peek().kind == TokenKind::RBrace {
+                            break;
+                        }
+                        let (k, v) = if let TokenKind::Label(lbl) = &self.peek().kind {
+                            let key_str = lbl.clone();
+                            self.advance();
+                            self.skip_separators();
+                            let val = self.parse_expr()?;
+                            (Expr::Str(key_str), val)
+                        } else {
+                            let key = self.parse_expr()?;
+                            self.expect(&TokenKind::FatArrow)?;
+                            self.skip_separators();
+                            let val = self.parse_expr()?;
+                            (key, val)
+                        };
+                        entries.push((k, v));
+                        if self.peek().kind == TokenKind::Comma {
+                            self.advance();
+                            self.skip_separators();
+                            if self.peek().kind == TokenKind::RBrace {
+                                break;
+                            }
+                        } else {
+                            self.skip_separators();
+                            break;
+                        }
+                    }
+                }
+                self.expect(&TokenKind::RBrace)?;
+                Ok(Expr::HashLit(entries))
             }
             TokenKind::Ident(name) => {
                 self.advance();
@@ -1024,6 +1275,8 @@ impl Parser {
                 | TokenKind::End
                 | TokenKind::Else
                 | TokenKind::Elsif
+                | TokenKind::When
+                | TokenKind::RBrace
         )
     }
 
@@ -1117,14 +1370,107 @@ fn expr_to_assign_target(expr: &Expr) -> Option<AssignTarget> {
     }
 }
 
+fn assign_block_tail_to_var(stmt: Stmt, var: &str, out: &mut Vec<Stmt>) {
+    match stmt {
+        Stmt::Expr(e) => {
+            if matches!(&e, Expr::Call { name, .. } if name == "puts" || name == "print") {
+                out.push(Stmt::Expr(e));
+                out.push(Stmt::Assign {
+                    target: AssignTarget::Var(var.to_string()),
+                    value: Expr::Nil,
+                });
+            } else {
+                out.push(Stmt::Assign {
+                    target: AssignTarget::Var(var.to_string()),
+                    value: e,
+                });
+            }
+        }
+        Stmt::Assign {
+            target: AssignTarget::Var(v),
+            value,
+        } if !is_constant_name(&v) => {
+            out.push(Stmt::Assign {
+                target: AssignTarget::Var(v.clone()),
+                value,
+            });
+            out.push(Stmt::Assign {
+                target: AssignTarget::Var(var.to_string()),
+                value: Expr::Var(v),
+            });
+        }
+        Stmt::If {
+            cond,
+            mut then_body,
+            mut elsif_branches,
+            mut else_body,
+        } => {
+            assign_branch_tail(&mut then_body, var);
+            for (_, eb) in &mut elsif_branches {
+                assign_branch_tail(eb, var);
+            }
+            assign_branch_tail(&mut else_body, var);
+            out.push(Stmt::If {
+                cond,
+                then_body,
+                elsif_branches,
+                else_body,
+            });
+        }
+        Stmt::Case {
+            subject,
+            mut when_branches,
+            mut else_body,
+        } => {
+            for (_, wb) in &mut when_branches {
+                assign_branch_tail(wb, var);
+            }
+            assign_branch_tail(&mut else_body, var);
+            out.push(Stmt::Case {
+                subject,
+                when_branches,
+                else_body,
+            });
+        }
+        other => {
+            out.push(other);
+            out.push(Stmt::Assign {
+                target: AssignTarget::Var(var.to_string()),
+                value: Expr::Nil,
+            });
+        }
+    }
+}
+
+fn assign_branch_tail(stmts: &mut Vec<Stmt>, var: &str) {
+    if let Some(last) = stmts.pop() {
+        assign_block_tail_to_var(last, var, stmts);
+    } else {
+        stmts.push(Stmt::Assign {
+            target: AssignTarget::Var(var.to_string()),
+            value: Expr::Nil,
+        });
+    }
+}
+
 fn collect_ivars_in_stmts(stmts: &[Stmt], order: &mut Vec<String>, seen: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
             Stmt::Assign { target, value } => {
-                if let AssignTarget::IVar(name) = target {
-                    if seen.insert(name.clone()) {
-                        order.push(name.clone());
+                match target {
+                    AssignTarget::IVar(name) => {
+                        if seen.insert(name.clone()) {
+                            order.push(name.clone());
+                        }
                     }
+                    AssignTarget::Index { object, index } => {
+                        collect_ivars_in_expr(object, order, seen);
+                        collect_ivars_in_expr(index, order, seen);
+                    }
+                    AssignTarget::Field { object, .. } => {
+                        collect_ivars_in_expr(object, order, seen);
+                    }
+                    AssignTarget::Var(_) => {}
                 }
                 collect_ivars_in_expr(value, order, seen);
             }
@@ -1139,6 +1485,22 @@ fn collect_ivars_in_stmts(stmts: &[Stmt], order: &mut Vec<String>, seen: &mut Ha
                 for (ec, eb) in elsif_branches {
                     collect_ivars_in_expr(ec, order, seen);
                     collect_ivars_in_stmts(eb, order, seen);
+                }
+                collect_ivars_in_stmts(else_body, order, seen);
+            }
+            Stmt::Case {
+                subject,
+                when_branches,
+                else_body,
+            } => {
+                if let Some(s) = subject {
+                    collect_ivars_in_expr(s, order, seen);
+                }
+                for (pats, wb) in when_branches {
+                    for p in pats {
+                        collect_ivars_in_expr(p, order, seen);
+                    }
+                    collect_ivars_in_stmts(wb, order, seen);
                 }
                 collect_ivars_in_stmts(else_body, order, seen);
             }
@@ -1188,6 +1550,16 @@ fn collect_ivars_in_expr(expr: &Expr, order: &mut Vec<String>, seen: &mut HashSe
             collect_ivars_in_expr(len, order, seen);
             collect_ivars_in_expr(value, order, seen);
         }
+        Expr::RangeToArray { start, end, .. } => {
+            collect_ivars_in_expr(start, order, seen);
+            collect_ivars_in_expr(end, order, seen);
+        }
+        Expr::HashLit(entries) => {
+            for (k, v) in entries {
+                collect_ivars_in_expr(k, order, seen);
+                collect_ivars_in_expr(v, order, seen);
+            }
+        }
         Expr::Unary { expr: e, .. } => collect_ivars_in_expr(e, order, seen),
         Expr::Binary { left, right, .. } => {
             collect_ivars_in_expr(left, order, seen);
@@ -1217,31 +1589,301 @@ fn collect_ivars_in_expr(expr: &Expr, order: &mut Vec<String>, seen: &mut HashSe
                 collect_ivars_in_expr(a, order, seen);
             }
         }
+        Expr::BlockCall {
+            receiver,
+            body,
+            value,
+            ..
+        } => {
+            collect_ivars_in_expr(receiver, order, seen);
+            collect_ivars_in_stmts(body, order, seen);
+            collect_ivars_in_expr(value, order, seen);
+        }
+        _ => {}
+    }
+}
+
+fn desugar_cases_in_stmts(stmts: &mut Vec<Stmt>, case_counter: &mut usize) {
+    let old = std::mem::take(stmts);
+    for stmt in old {
+        match stmt {
+            Stmt::Case {
+                subject,
+                mut when_branches,
+                mut else_body,
+            } => {
+                for (_, wb) in &mut when_branches {
+                    desugar_cases_in_stmts(wb, case_counter);
+                }
+                desugar_cases_in_stmts(&mut else_body, case_counter);
+
+                let subj_var = if let Some(mut subj_expr) = subject {
+                    desugar_cases_in_expr(&mut subj_expr, case_counter);
+                    *case_counter += 1;
+                    let vname = format!("__rr_case_{}", *case_counter);
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Var(vname.clone()),
+                        value: subj_expr,
+                    });
+                    Some(vname)
+                } else {
+                    None
+                };
+
+                if when_branches.is_empty() {
+                    stmts.extend(else_body);
+                } else {
+                    let mut iter = when_branches.into_iter();
+                    let (first_pats, first_body) = iter.next().unwrap();
+                    let first_cond = build_when_cond(first_pats, subj_var.as_deref(), case_counter);
+                    let mut elsif_branches = Vec::new();
+                    for (pats, wb) in iter {
+                        let c = build_when_cond(pats, subj_var.as_deref(), case_counter);
+                        elsif_branches.push((c, wb));
+                    }
+                    stmts.push(Stmt::If {
+                        cond: first_cond,
+                        then_body: first_body,
+                        elsif_branches,
+                        else_body,
+                    });
+                }
+            }
+            Stmt::Assign {
+                mut target,
+                mut value,
+            } => {
+                match &mut target {
+                    AssignTarget::Index { object, index } => {
+                        desugar_cases_in_expr(object, case_counter);
+                        desugar_cases_in_expr(index, case_counter);
+                    }
+                    AssignTarget::Field { object, .. } => {
+                        desugar_cases_in_expr(object, case_counter);
+                    }
+                    _ => {}
+                }
+                desugar_cases_in_expr(&mut value, case_counter);
+                stmts.push(Stmt::Assign { target, value });
+            }
+            Stmt::If {
+                mut cond,
+                mut then_body,
+                mut elsif_branches,
+                mut else_body,
+            } => {
+                desugar_cases_in_expr(&mut cond, case_counter);
+                desugar_cases_in_stmts(&mut then_body, case_counter);
+                for (ec, eb) in &mut elsif_branches {
+                    desugar_cases_in_expr(ec, case_counter);
+                    desugar_cases_in_stmts(eb, case_counter);
+                }
+                desugar_cases_in_stmts(&mut else_body, case_counter);
+                stmts.push(Stmt::If {
+                    cond,
+                    then_body,
+                    elsif_branches,
+                    else_body,
+                });
+            }
+            Stmt::While { mut cond, mut body } => {
+                desugar_cases_in_expr(&mut cond, case_counter);
+                desugar_cases_in_stmts(&mut body, case_counter);
+                stmts.push(Stmt::While { cond, body });
+            }
+            Stmt::ForRange {
+                var,
+                mut start,
+                mut end,
+                inclusive,
+                mut body,
+            } => {
+                desugar_cases_in_expr(&mut start, case_counter);
+                desugar_cases_in_expr(&mut end, case_counter);
+                desugar_cases_in_stmts(&mut body, case_counter);
+                stmts.push(Stmt::ForRange {
+                    var,
+                    start,
+                    end,
+                    inclusive,
+                    body,
+                });
+            }
+            Stmt::ForEach {
+                var,
+                mut collection,
+                mut body,
+            } => {
+                desugar_cases_in_expr(&mut collection, case_counter);
+                desugar_cases_in_stmts(&mut body, case_counter);
+                stmts.push(Stmt::ForEach {
+                    var,
+                    collection,
+                    body,
+                });
+            }
+            Stmt::Return(Some(mut e)) => {
+                desugar_cases_in_expr(&mut e, case_counter);
+                stmts.push(Stmt::Return(Some(e)));
+            }
+            Stmt::Expr(mut e) => {
+                desugar_cases_in_expr(&mut e, case_counter);
+                stmts.push(Stmt::Expr(e));
+            }
+            other => stmts.push(other),
+        }
+    }
+}
+
+fn build_when_cond(pats: Vec<Expr>, subj_var: Option<&str>, case_counter: &mut usize) -> Expr {
+    let mut combined: Option<Expr> = None;
+    for mut pat in pats {
+        desugar_cases_in_expr(&mut pat, case_counter);
+        let check = if let Some(sv) = subj_var {
+            if let Expr::RangeToArray {
+                start,
+                end,
+                inclusive,
+            } = pat
+            {
+                let ge = Expr::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(Expr::Var(sv.to_string())),
+                    right: start,
+                };
+                let upper = Expr::Binary {
+                    op: if inclusive { BinOp::Le } else { BinOp::Lt },
+                    left: Box::new(Expr::Var(sv.to_string())),
+                    right: end,
+                };
+                Expr::Binary {
+                    op: BinOp::And,
+                    left: Box::new(ge),
+                    right: Box::new(upper),
+                }
+            } else {
+                Expr::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(Expr::Var(sv.to_string())),
+                    right: Box::new(pat),
+                }
+            }
+        } else {
+            pat
+        };
+        combined = Some(match combined {
+            None => check,
+            Some(prev) => Expr::Binary {
+                op: BinOp::Or,
+                left: Box::new(prev),
+                right: Box::new(check),
+            },
+        });
+    }
+    combined.unwrap_or(Expr::Bool(false))
+}
+
+fn desugar_cases_in_expr(expr: &mut Expr, case_counter: &mut usize) {
+    match expr {
+        Expr::Interp(nodes) => {
+            for n in nodes {
+                if let InterpNode::Expr(e) = n {
+                    desugar_cases_in_expr(e, case_counter);
+                }
+            }
+        }
+        Expr::ArrayLit(es) => {
+            for e in es {
+                desugar_cases_in_expr(e, case_counter);
+            }
+        }
+        Expr::ArrayFill { len, value } => {
+            desugar_cases_in_expr(len, case_counter);
+            desugar_cases_in_expr(value, case_counter);
+        }
+        Expr::RangeToArray { start, end, .. } => {
+            desugar_cases_in_expr(start, case_counter);
+            desugar_cases_in_expr(end, case_counter);
+        }
+        Expr::HashLit(entries) => {
+            for (k, v) in entries {
+                desugar_cases_in_expr(k, case_counter);
+                desugar_cases_in_expr(v, case_counter);
+            }
+        }
+        Expr::Unary { expr: inner, .. } => desugar_cases_in_expr(inner, case_counter),
+        Expr::Binary { left, right, .. } => {
+            desugar_cases_in_expr(left, case_counter);
+            desugar_cases_in_expr(right, case_counter);
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            desugar_cases_in_expr(cond, case_counter);
+            desugar_cases_in_expr(then_expr, case_counter);
+            desugar_cases_in_expr(else_expr, case_counter);
+        }
+        Expr::Index { object, index } => {
+            desugar_cases_in_expr(object, case_counter);
+            desugar_cases_in_expr(index, case_counter);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                desugar_cases_in_expr(a, case_counter);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            desugar_cases_in_expr(receiver, case_counter);
+            for a in args {
+                desugar_cases_in_expr(a, case_counter);
+            }
+        }
+        Expr::BlockCall {
+            receiver,
+            body,
+            value,
+            ..
+        } => {
+            desugar_cases_in_expr(receiver, case_counter);
+            desugar_cases_in_stmts(body, case_counter);
+            desugar_cases_in_expr(value, case_counter);
+        }
         _ => {}
     }
 }
 
 /// Normalizes Ruby implicit tail returns inside `def` functions and methods
-/// (excluding `initialize` and `field=` setters) and resolves zero-arg bare function calls.
+/// (excluding `initialize` and `field=` setters), desugars `case/when`, and resolves zero-arg bare function calls.
 fn normalize_program(prog: &mut Program) {
+    let mut case_counter = 0usize;
+    for f in &mut prog.functions {
+        desugar_cases_in_stmts(&mut f.body, &mut case_counter);
+    }
+    for cls in &mut prog.classes {
+        for m in &mut cls.methods {
+            desugar_cases_in_stmts(&mut m.body, &mut case_counter);
+        }
+    }
+    desugar_cases_in_stmts(&mut prog.stmts, &mut case_counter);
+
     let fn_names: HashSet<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
 
     for f in &mut prog.functions {
         let mut locals: HashSet<String> = f.params.iter().map(|(p, _)| p.clone()).collect();
         rewrite_bare_calls_in_stmts(&mut f.body, &fn_names, &mut locals);
-        ensure_tail_return(&mut f.body);
+        ensure_tail_return(&mut f.body, &mut locals);
     }
 
     for cls in &mut prog.classes {
         let method_names: HashSet<String> = cls.methods.iter().map(|m| m.name.clone()).collect();
-        let mut combined_calls = fn_names.clone();
-        combined_calls.extend(method_names.iter().cloned());
 
         for m in &mut cls.methods {
             let mut locals: HashSet<String> = m.params.iter().map(|(p, _)| p.clone()).collect();
             rewrite_bare_calls_in_stmts_class(&mut m.body, &fn_names, &method_names, &mut locals);
             if m.name != "initialize" && !m.name.ends_with('=') {
-                ensure_tail_return(&mut m.body);
+                ensure_tail_return(&mut m.body, &mut locals);
             }
         }
     }
@@ -1250,35 +1892,112 @@ fn normalize_program(prog: &mut Program) {
     rewrite_bare_calls_in_stmts(&mut prog.stmts, &fn_names, &mut top_locals);
 }
 
-fn ensure_tail_return(stmts: &mut Vec<Stmt>) {
-    if let Some(last) = stmts.last_mut() {
-        match last {
-            Stmt::Expr(e) => {
-                // Only convert non-io tail expression into implicit return;
-                // `puts` / `print` return nil in Ruby.
-                if let Expr::Call { name, .. } = e {
-                    if name == "puts" || name == "print" {
-                        return;
-                    }
-                }
-                let expr = e.clone();
-                *last = Stmt::Return(Some(expr));
+fn fresh_tail_local(locals: &mut HashSet<String>) -> String {
+    let mut idx = 0usize;
+    loop {
+        let candidate = format!("__rr_tail_{}", idx);
+        if locals.insert(candidate.clone()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn bind_tail_temp(stmts: &mut Vec<Stmt>, expr: Expr, locals: &mut HashSet<String>) -> Expr {
+    let name = fresh_tail_local(locals);
+    stmts.push(Stmt::Assign {
+        target: AssignTarget::Var(name.clone()),
+        value: expr,
+    });
+    Expr::Var(name)
+}
+
+fn ensure_tail_return(stmts: &mut Vec<Stmt>, locals: &mut HashSet<String>) {
+    let Some(last) = stmts.pop() else {
+        stmts.push(Stmt::Return(Some(Expr::Nil)));
+        return;
+    };
+
+    match last {
+        Stmt::Expr(e) => {
+            if matches!(&e, Expr::Call { name, .. } if name == "puts" || name == "print") {
+                stmts.push(Stmt::Expr(e));
+                stmts.push(Stmt::Return(Some(Expr::Nil)));
+            } else {
+                stmts.push(Stmt::Return(Some(e)));
             }
-            Stmt::If {
+        }
+        Stmt::Assign { target, value } => {
+            // Preserve exact Ruby evaluation order (receiver -> index -> RHS)
+            // and return the assigned RHS value directly without calling any getter.
+            match target {
+                AssignTarget::Var(v) if !is_constant_name(&v) => {
+                    locals.insert(v.clone());
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Var(v.clone()),
+                        value,
+                    });
+                    stmts.push(Stmt::Return(Some(Expr::Var(v))));
+                }
+                AssignTarget::Index { object, index } => {
+                    let obj_tmp = bind_tail_temp(stmts, *object, locals);
+                    let idx_tmp = bind_tail_temp(stmts, *index, locals);
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Index {
+                            object: Box::new(obj_tmp),
+                            index: Box::new(idx_tmp),
+                        },
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+                AssignTarget::Field { object, field } => {
+                    let obj_tmp = bind_tail_temp(stmts, *object, locals);
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: AssignTarget::Field {
+                            object: Box::new(obj_tmp),
+                            field,
+                        },
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+                other_target => {
+                    let rhs_tmp = bind_tail_temp(stmts, value, locals);
+                    stmts.push(Stmt::Assign {
+                        target: other_target,
+                        value: rhs_tmp.clone(),
+                    });
+                    stmts.push(Stmt::Return(Some(rhs_tmp)));
+                }
+            }
+        }
+        Stmt::If {
+            cond,
+            mut then_body,
+            mut elsif_branches,
+            mut else_body,
+        } => {
+            ensure_tail_return(&mut then_body, locals);
+            for (_, eb) in &mut elsif_branches {
+                ensure_tail_return(eb, locals);
+            }
+            ensure_tail_return(&mut else_body, locals);
+            stmts.push(Stmt::If {
+                cond,
                 then_body,
                 elsif_branches,
                 else_body,
-                ..
-            } => {
-                if !else_body.is_empty() {
-                    ensure_tail_return(then_body);
-                    for (_, eb) in elsif_branches {
-                        ensure_tail_return(eb);
-                    }
-                    ensure_tail_return(else_body);
-                }
-            }
-            _ => {}
+            });
+        }
+        ret @ Stmt::Return(_) => {
+            stmts.push(ret);
+        }
+        other => {
+            stmts.push(other);
+            stmts.push(Stmt::Return(Some(Expr::Nil)));
         }
     }
 }
@@ -1320,6 +2039,7 @@ fn rewrite_bare_calls_in_stmts(
                 }
                 rewrite_bare_calls_in_stmts(else_body, fn_names, locals);
             }
+            Stmt::Case { .. } => unreachable!("Stmt::Case is desugared before rewrite_bare_calls"),
             Stmt::While { cond, body } => {
                 rewrite_bare_calls_in_expr(cond, fn_names, None, locals);
                 rewrite_bare_calls_in_stmts(body, fn_names, locals);
@@ -1391,6 +2111,7 @@ fn rewrite_bare_calls_in_stmts_class(
                 }
                 rewrite_bare_calls_in_stmts_class(else_body, fn_names, method_names, locals);
             }
+            Stmt::Case { .. } => unreachable!("Stmt::Case is desugared before rewrite_bare_calls"),
             Stmt::While { cond, body } => {
                 rewrite_bare_calls_in_expr(cond, fn_names, Some(method_names), locals);
                 rewrite_bare_calls_in_stmts_class(body, fn_names, method_names, locals);
@@ -1428,7 +2149,7 @@ fn rewrite_bare_calls_in_expr(
     expr: &mut Expr,
     fn_names: &HashSet<String>,
     method_names: Option<&HashSet<String>>,
-    locals: &HashSet<String>,
+    locals: &mut HashSet<String>,
 ) {
     match expr {
         Expr::Var(name) => {
@@ -1469,6 +2190,16 @@ fn rewrite_bare_calls_in_expr(
             rewrite_bare_calls_in_expr(len, fn_names, method_names, locals);
             rewrite_bare_calls_in_expr(value, fn_names, method_names, locals);
         }
+        Expr::RangeToArray { start, end, .. } => {
+            rewrite_bare_calls_in_expr(start, fn_names, method_names, locals);
+            rewrite_bare_calls_in_expr(end, fn_names, method_names, locals);
+        }
+        Expr::HashLit(entries) => {
+            for (k, v) in entries {
+                rewrite_bare_calls_in_expr(k, fn_names, method_names, locals);
+                rewrite_bare_calls_in_expr(v, fn_names, method_names, locals);
+            }
+        }
         Expr::Unary { expr: inner, .. } => {
             rewrite_bare_calls_in_expr(inner, fn_names, method_names, locals);
         }
@@ -1499,6 +2230,22 @@ fn rewrite_bare_calls_in_expr(
             for a in args {
                 rewrite_bare_calls_in_expr(a, fn_names, method_names, locals);
             }
+        }
+        Expr::BlockCall {
+            receiver,
+            param,
+            body,
+            value,
+            ..
+        } => {
+            rewrite_bare_calls_in_expr(receiver, fn_names, method_names, locals);
+            locals.insert(param.clone());
+            if let Some(mset) = method_names {
+                rewrite_bare_calls_in_stmts_class(body, fn_names, mset, locals);
+            } else {
+                rewrite_bare_calls_in_stmts(body, fn_names, locals);
+            }
+            rewrite_bare_calls_in_expr(value, fn_names, method_names, locals);
         }
         _ => {}
     }

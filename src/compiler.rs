@@ -215,14 +215,17 @@ impl Compiler {
         main_fb.emit(OpCode::Return);
         c.functions.push(main_fb.finish());
 
-        // 7. Build O(1) vtables for all classes
+        // 7. Build O(1) vtables for all classes (with inline @ivar getter/setter specialization)
         let total_methods = c.method_names.len();
         let mut classes = Vec::new();
         for (cidx, cls) in prog.classes.iter().enumerate() {
-            let mut vtable = vec![None; total_methods];
+            let mut vtable = vec![MethodEntry::None; total_methods];
             let mut init_func_id = None;
-            for &(msym, fid, is_init) in &class_method_fn_ids[cidx] {
-                vtable[msym as usize] = Some(fid);
+            for (midx, &(msym, fid, is_init)) in class_method_fn_ids[cidx].iter().enumerate() {
+                let m = &cls.methods[midx];
+                let entry = detect_ivar_accessor(m, &c.class_fields[cidx])
+                    .unwrap_or(MethodEntry::Func(fid));
+                vtable[msym as usize] = entry;
                 if is_init {
                     init_func_id = Some(fid);
                 }
@@ -336,9 +339,9 @@ impl Compiler {
                     }
                 }
                 AssignTarget::IVar(ivar) => {
-                    let cid = fb
-                        .current_class
-                        .ok_or_else(|| format!("Instance variable '@{}' used outside class", ivar))?;
+                    let cid = fb.current_class.ok_or_else(|| {
+                        format!("Instance variable '@{}' used outside class", ivar)
+                    })?;
                     let fslot = *self.class_fields[cid as usize]
                         .get(ivar)
                         .ok_or_else(|| format!("Unknown field '@{}'", ivar))?;
@@ -586,6 +589,8 @@ impl Compiler {
                 }
             }
 
+            Stmt::Case { .. } => unreachable!("Stmt::Case is desugared in parser"),
+
             Stmt::Expr(expr) => {
                 self.compile_expr(fb, expr)?;
                 fb.emit(OpCode::Pop);
@@ -667,6 +672,24 @@ impl Compiler {
                 self.compile_expr(fb, len)?;
                 self.compile_expr(fb, value)?;
                 fb.emit(OpCode::MakeArrayFill);
+            }
+            Expr::RangeToArray {
+                start,
+                end,
+                inclusive,
+            } => {
+                self.compile_expr(fb, start)?;
+                self.compile_expr(fb, end)?;
+                fb.emit(OpCode::MakeRangeArray {
+                    inclusive: *inclusive,
+                });
+            }
+            Expr::HashLit(entries) => {
+                for (k, v) in entries {
+                    self.compile_expr(fb, k)?;
+                    self.compile_expr(fb, v)?;
+                }
+                fb.emit(OpCode::MakeHash(entries.len() as u16));
             }
             Expr::Unary { op, expr: inner } => {
                 self.compile_expr(fb, inner)?;
@@ -771,17 +794,52 @@ impl Compiler {
                 fb.emit(OpCode::ArrayGet);
             }
             Expr::Call { name, args } => match name.as_str() {
-                "puts" | "print" | "p" => {
+                "puts" | "print" => {
                     for a in args {
                         self.compile_expr(fb, a)?;
                     }
                     fb.emit(OpCode::Print {
                         newline: name != "print",
-                        inspect: name == "p",
+                        inspect: false,
                         argc: args.len() as u8,
                     });
                     fb.emit(OpCode::LoadNil);
                 }
+                "p" => match args.len() {
+                    0 => {
+                        fb.emit(OpCode::LoadNil);
+                    }
+                    1 => {
+                        self.compile_expr(fb, &args[0])?;
+                        fb.emit(OpCode::Dup);
+                        fb.emit(OpCode::Print {
+                            newline: true,
+                            inspect: true,
+                            argc: 1,
+                        });
+                    }
+                    n => {
+                        let mut slots = Vec::with_capacity(n);
+                        for a in args {
+                            let s = fb.fresh_temp_local("p_arg");
+                            self.compile_expr(fb, a)?;
+                            fb.emit(OpCode::SetLocal(s));
+                            slots.push(s);
+                        }
+                        for &s in &slots {
+                            fb.emit(OpCode::GetLocal(s));
+                        }
+                        fb.emit(OpCode::Print {
+                            newline: true,
+                            inspect: true,
+                            argc: n as u8,
+                        });
+                        for &s in &slots {
+                            fb.emit(OpCode::GetLocal(s));
+                        }
+                        fb.emit(OpCode::MakeArray(n as u16));
+                    }
+                },
                 "sprintf" | "format" => {
                     if args.is_empty() {
                         return Err("sprintf expects at least 1 argument".to_string());
@@ -888,6 +946,250 @@ impl Compiler {
                     argc: args.len() as u8,
                 });
             }
+            Expr::BlockCall {
+                receiver,
+                method,
+                param,
+                body,
+                value,
+            } => {
+                self.compile_block_call(fb, receiver, method, param, body, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_block_call(
+        &mut self,
+        fb: &mut FnBuilder,
+        receiver: &Expr,
+        method: &str,
+        param: &str,
+        body: &[Stmt],
+        value: &Expr,
+    ) -> Result<(), String> {
+        let acc_slot = fb.fresh_temp_local("blk_acc");
+        match method {
+            "map" | "select" | "reject" => {
+                fb.emit(OpCode::MakeArray(0));
+                fb.emit(OpCode::SetLocal(acc_slot));
+            }
+            "count" => {
+                fb.emit(OpCode::LoadSmallInt(0));
+                fb.emit(OpCode::SetLocal(acc_slot));
+            }
+            "any?" => {
+                fb.emit(OpCode::LoadBool(false));
+                fb.emit(OpCode::SetLocal(acc_slot));
+            }
+            "all?" => {
+                fb.emit(OpCode::LoadBool(true));
+                fb.emit(OpCode::SetLocal(acc_slot));
+            }
+            other => {
+                return Err(format!("Unsupported block method '{}'", other));
+            }
+        }
+
+        let param_slot = fb.declare_local(param);
+        let mut early_exit_jumps: Vec<usize> = Vec::new();
+
+        if let Expr::RangeToArray {
+            start,
+            end,
+            inclusive,
+        } = receiver
+        {
+            let end_slot = fb.fresh_temp_local("blk_rng_end");
+            self.compile_expr(fb, start)?;
+            fb.emit(OpCode::SetLocal(param_slot));
+
+            self.compile_expr(fb, end)?;
+            if *inclusive {
+                fb.emit(OpCode::LoadSmallInt(1));
+                fb.emit(OpCode::Add);
+            }
+            fb.emit(OpCode::SetLocal(end_slot));
+
+            let loop_header = fb.code.len() as u32;
+            let guard_jump = fb.emit(OpCode::JumpIfLocalGeLocal {
+                a_slot: param_slot,
+                b_slot: end_slot,
+                target: 0,
+            });
+
+            fb.loop_stack.push(LoopCtx {
+                continue_jumps: Vec::new(),
+                break_jumps: Vec::new(),
+            });
+
+            self.compile_stmts(fb, body, false)?;
+            self.emit_block_iter_action(
+                fb,
+                method,
+                acc_slot,
+                param_slot,
+                value,
+                &mut early_exit_jumps,
+            )?;
+
+            let step_ip = fb.code.len() as u32;
+            let lctx = fb.loop_stack.pop().unwrap();
+            for cj in lctx.continue_jumps {
+                fb.code[cj] = OpCode::Jump(step_ip);
+            }
+
+            fb.emit(OpCode::IncLocalImm {
+                slot: param_slot,
+                delta: 1,
+            });
+            fb.emit(OpCode::Jump(loop_header));
+
+            let exit_ip = fb.code.len() as u32;
+            fb.code[guard_jump] = OpCode::JumpIfLocalGeLocal {
+                a_slot: param_slot,
+                b_slot: end_slot,
+                target: exit_ip,
+            };
+            for bj in lctx.break_jumps {
+                fb.code[bj] = OpCode::Jump(exit_ip);
+            }
+            for ej in early_exit_jumps {
+                fb.code[ej] = OpCode::Jump(exit_ip);
+            }
+        } else {
+            let coll_slot = fb.fresh_temp_local("blk_coll");
+            let idx_slot = fb.fresh_temp_local("blk_idx");
+            let len_slot = fb.fresh_temp_local("blk_len");
+
+            self.compile_expr(fb, receiver)?;
+            fb.emit(OpCode::SetLocal(coll_slot));
+
+            fb.emit(OpCode::LoadSmallInt(0));
+            fb.emit(OpCode::SetLocal(idx_slot));
+
+            let len_sym = self.intern_method("length");
+            fb.emit(OpCode::GetLocal(coll_slot));
+            fb.emit(OpCode::CallMethod {
+                method_sym: len_sym,
+                argc: 0,
+            });
+            fb.emit(OpCode::SetLocal(len_slot));
+
+            let loop_header = fb.code.len() as u32;
+            let guard_jump = fb.emit(OpCode::JumpIfLocalGeLocal {
+                a_slot: idx_slot,
+                b_slot: len_slot,
+                target: 0,
+            });
+
+            fb.emit(OpCode::ArrayGetLocal {
+                arr_slot: coll_slot,
+                idx_slot,
+            });
+            fb.emit(OpCode::SetLocal(param_slot));
+
+            fb.loop_stack.push(LoopCtx {
+                continue_jumps: Vec::new(),
+                break_jumps: Vec::new(),
+            });
+
+            self.compile_stmts(fb, body, false)?;
+            self.emit_block_iter_action(
+                fb,
+                method,
+                acc_slot,
+                param_slot,
+                value,
+                &mut early_exit_jumps,
+            )?;
+
+            let step_ip = fb.code.len() as u32;
+            let lctx = fb.loop_stack.pop().unwrap();
+            for cj in lctx.continue_jumps {
+                fb.code[cj] = OpCode::Jump(step_ip);
+            }
+
+            fb.emit(OpCode::IncLocalImm {
+                slot: idx_slot,
+                delta: 1,
+            });
+            fb.emit(OpCode::Jump(loop_header));
+
+            let exit_ip = fb.code.len() as u32;
+            fb.code[guard_jump] = OpCode::JumpIfLocalGeLocal {
+                a_slot: idx_slot,
+                b_slot: len_slot,
+                target: exit_ip,
+            };
+            for bj in lctx.break_jumps {
+                fb.code[bj] = OpCode::Jump(exit_ip);
+            }
+            for ej in early_exit_jumps {
+                fb.code[ej] = OpCode::Jump(exit_ip);
+            }
+        }
+
+        fb.emit(OpCode::GetLocal(acc_slot));
+        Ok(())
+    }
+
+    fn emit_block_iter_action(
+        &mut self,
+        fb: &mut FnBuilder,
+        method: &str,
+        acc_slot: u16,
+        param_slot: u16,
+        value: &Expr,
+        early_exit_jumps: &mut Vec<usize>,
+    ) -> Result<(), String> {
+        match method {
+            "map" => {
+                self.compile_expr(fb, value)?;
+                fb.emit(OpCode::ArrayPushLocal(acc_slot));
+            }
+            "select" => {
+                let skip = self.emit_cond_false_jump(fb, value)?;
+                fb.emit(OpCode::GetLocal(param_slot));
+                fb.emit(OpCode::ArrayPushLocal(acc_slot));
+                let after = fb.code.len() as u32;
+                patch_cond_false_jump(fb, skip, after);
+            }
+            "reject" => {
+                self.compile_expr(fb, value)?;
+                let skip = fb.emit(OpCode::JumpIfTrue(0));
+                fb.emit(OpCode::GetLocal(param_slot));
+                fb.emit(OpCode::ArrayPushLocal(acc_slot));
+                let after = fb.code.len() as u32;
+                fb.code[skip] = OpCode::JumpIfTrue(after);
+            }
+            "count" => {
+                let skip = self.emit_cond_false_jump(fb, value)?;
+                fb.emit(OpCode::IncLocalImm {
+                    slot: acc_slot,
+                    delta: 1,
+                });
+                let after = fb.code.len() as u32;
+                patch_cond_false_jump(fb, skip, after);
+            }
+            "any?" => {
+                let skip = self.emit_cond_false_jump(fb, value)?;
+                fb.emit(OpCode::LoadBool(true));
+                fb.emit(OpCode::SetLocal(acc_slot));
+                early_exit_jumps.push(fb.emit(OpCode::Jump(0)));
+                let after = fb.code.len() as u32;
+                patch_cond_false_jump(fb, skip, after);
+            }
+            "all?" => {
+                self.compile_expr(fb, value)?;
+                let keep_going = fb.emit(OpCode::JumpIfTrue(0));
+                fb.emit(OpCode::LoadBool(false));
+                fb.emit(OpCode::SetLocal(acc_slot));
+                early_exit_jumps.push(fb.emit(OpCode::Jump(0)));
+                let after = fb.code.len() as u32;
+                fb.code[keep_going] = OpCode::JumpIfTrue(after);
+            }
+            _ => unreachable!(),
         }
         Ok(())
     }
@@ -896,7 +1198,8 @@ impl Compiler {
         if let Expr::Binary { op, left, right } = cond {
             if *op == BinOp::Lt {
                 if let (Expr::Var(lname), Expr::Int(imm)) = (left.as_ref(), right.as_ref()) {
-                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm)) {
+                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm))
+                    {
                         return Ok(fb.emit(OpCode::JumpIfLocalGeImm {
                             slot,
                             imm: imm16,
@@ -929,7 +1232,8 @@ impl Compiler {
                 }
             } else if *op == BinOp::Ge {
                 if let (Expr::Var(lname), Expr::Int(imm)) = (left.as_ref(), right.as_ref()) {
-                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm)) {
+                    if let (Some(slot), Ok(imm16)) = (fb.resolve_local(lname), i16::try_from(*imm))
+                    {
                         return Ok(fb.emit(OpCode::JumpIfLocalLtImm {
                             slot,
                             imm: imm16,
@@ -942,6 +1246,43 @@ impl Compiler {
         self.compile_expr(fb, cond)?;
         Ok(fb.emit(OpCode::JumpIfFalse(0)))
     }
+}
+
+fn detect_ivar_accessor(m: &FunctionDef, field_map: &HashMap<String, u16>) -> Option<MethodEntry> {
+    if m.name == "initialize" {
+        return None;
+    }
+    if m.params.is_empty() {
+        if let [Stmt::Return(Some(Expr::IVar(ivar)))] = m.body.as_slice() {
+            if let Some(&fslot) = field_map.get(ivar) {
+                return Some(MethodEntry::Getter(fslot));
+            }
+        }
+    } else if m.params.len() == 1 && m.params[0].1.is_none() && m.name.ends_with('=') {
+        let pname = &m.params[0].0;
+        match m.body.as_slice() {
+            [Stmt::Assign {
+                target: AssignTarget::IVar(ivar),
+                value: Expr::Var(v),
+            }] if v == pname => {
+                if let Some(&fslot) = field_map.get(ivar) {
+                    return Some(MethodEntry::Setter(fslot));
+                }
+            }
+            [Stmt::Assign {
+                target: AssignTarget::IVar(ivar),
+                value: Expr::Var(v),
+            }, Stmt::Return(Some(Expr::Var(v2)))]
+                if v == pname && v2 == pname =>
+            {
+                if let Some(&fslot) = field_map.get(ivar) {
+                    return Some(MethodEntry::Setter(fslot));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn patch_cond_false_jump(fb: &mut FnBuilder, jump_idx: usize, target: u32) {

@@ -8,10 +8,12 @@
 
 | Workload | CRuby (median) | RubyRust VM | RubyRust AOT | VM Speedup | AOT Speedup | CRuby RSS | AOT RSS | Verified Output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Fibonacci(35) Recursive** | 1377.65 ms | 1247.63 ms | **38.89 ms** | **1.10x** | **35.43x** | 20.5 MB | 9.2 MB | `fib(35) = 9227465` ✓ |
-| **Mandelbrot 400x400** | 2732.66 ms | 2457.95 ms | **94.62 ms** | **1.11x** | **28.88x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **Prime Sieve (5,000,000)** | 975.14 ms | 637.57 ms | **75.71 ms** | **1.53x** | **12.88x** | 58.6 MB | 9.1 MB | `primes(<=5000000) = 348513` ✓ |
-| **N-Body Physics (200k)** | 2505.18 ms | 2879.65 ms | **57.67 ms** | **0.87x** | **43.44x** | 20.6 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **Quicksort (250k Ints)** | 440.99 ms | 377.44 ms | **49.58 ms** | **1.17x** | **8.90x** | 22.5 MB | 9.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **OOP Particles (2M Calls)** | 660.56 ms | 510.63 ms | **16.82 ms** | **1.29x** | **39.27x** | 21.4 MB | 9.2 MB | `particles_ke = 2485841.4837` ✓ |
-| **Geometric Mean** | **1.00x** | — | — | **1.16x** | **24.18x** | — | — | **100% Match** |
+| **Fibonacci(35) Recursive** | 1351.39 ms | 1341.98 ms | **47.37 ms** | **1.01x** | **28.53x** | 20.5 MB | 9.2 MB | `fib(35) = 9227465` ✓ |
+| **Mandelbrot 400x400** | 2734.63 ms | 2681.05 ms | **89.90 ms** | **1.02x** | **30.42x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **Prime Sieve (5,000,000)** | 970.70 ms | 679.91 ms | **80.38 ms** | **1.43x** | **12.08x** | 58.8 MB | 9.1 MB | `primes(<=5000000) = 348513` ✓ |
+| **N-Body Physics (200k)** | 2452.52 ms | 2001.18 ms | **53.28 ms** | **1.23x** | **46.03x** | 20.6 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **Quicksort (250k Ints)** | 482.59 ms | 427.63 ms | **58.76 ms** | **1.13x** | **8.21x** | 22.5 MB | 9.1 MB | `quicksort(250k) = 1074856771` ✓ |
+| **OOP Particles (2M Calls)** | 645.26 ms | 570.50 ms | **17.04 ms** | **1.13x** | **37.87x** | 21.2 MB | 9.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **Hash Analytics (600k Ops)** | 191.24 ms | 104.13 ms | **43.38 ms** | **1.84x** | **4.41x** | 20.6 MB | 9.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
+| **Enumerable Pipeline (1.8M)** | 515.49 ms | 336.32 ms | **10.27 ms** | **1.53x** | **50.21x** | 30.5 MB | 9.0 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
+| **Geometric Mean** | **1.00x** | — | — | **1.26x** | **20.66x** | — | — | **100% Match** |
