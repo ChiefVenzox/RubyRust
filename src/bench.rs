@@ -423,6 +423,8 @@ fn pretty_title(stem: &str) -> String {
         "nbody_simulation" => "N-Body Physics (200k)".to_string(),
         "quicksort_array" => "Quicksort (250k Ints)".to_string(),
         "oop_particles" => "OOP Particles (2M Calls)".to_string(),
+        "hash_frequency" => "Hash Analytics (600k Ops)".to_string(),
+        "functional_pipeline" => "Enumerable Pipeline (1.8M)".to_string(),
         other => other.replace('_', " "),
     }
 }

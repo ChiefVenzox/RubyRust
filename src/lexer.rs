@@ -162,6 +162,27 @@ impl Lexer {
                         self.advance();
                     }
                 }
+                // Hash symbol-key label `key:` (when immediately followed by single `:` and not inside ternary `? ... :`)
+                if self.peek() == Some(':') && self.peek_next() != Some(':') {
+                    let in_ternary = tokens
+                        .iter()
+                        .rev()
+                        .take_while(|t| {
+                            !matches!(
+                                t.kind,
+                                TokenKind::Newline
+                                    | TokenKind::Semi
+                                    | TokenKind::LBrace
+                                    | TokenKind::Comma
+                            )
+                        })
+                        .any(|t| t.kind == TokenKind::Question);
+                    if !in_ternary {
+                        self.advance(); // consume `:`
+                        tokens.push(Token::new(TokenKind::Label(ident), line, col, space_before));
+                        continue;
+                    }
+                }
                 let kind = match ident.as_str() {
                     "def" => TokenKind::Def,
                     "class" => TokenKind::Class,
@@ -170,6 +191,8 @@ impl Lexer {
                     "elsif" => TokenKind::Elsif,
                     "else" => TokenKind::Else,
                     "unless" => TokenKind::Unless,
+                    "case" => TokenKind::Case,
+                    "when" => TokenKind::When,
                     "while" => TokenKind::While,
                     "until" => TokenKind::Until,
                     "for" => TokenKind::For,
@@ -710,6 +733,8 @@ fn is_continuation_token(kind: &TokenKind) -> bool {
             | TokenKind::PercentEq
             | TokenKind::Comma
             | TokenKind::Dot
+            | TokenKind::FatArrow
+            | TokenKind::Label(_)
             | TokenKind::And
             | TokenKind::Or
     )

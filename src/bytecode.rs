@@ -120,6 +120,11 @@ pub enum OpCode {
     // Collections & OOP
     MakeArray(u16),
     MakeArrayFill,
+    MakeRangeArray {
+        inclusive: bool,
+    },
+    MakeHash(u16),
+    ArrayPushLocal(u16),
     ArrayGet,
     ArraySet,
     NewObject {
@@ -161,13 +166,21 @@ pub struct FunctionProto {
     pub code: Vec<OpCode>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodEntry {
+    None,
+    Func(u16),
+    Getter(u16),
+    Setter(u16),
+}
+
 #[derive(Debug, Clone)]
 pub struct ClassDescriptor {
     pub name: String,
     pub field_names: Vec<String>,
     pub init_func_id: Option<u16>,
-    /// Indexed directly by `method_sym` -> `Some(func_id)` for O(1) dispatch
-    pub vtable: Vec<Option<u16>>,
+    /// Indexed directly by `method_sym` for O(1) inline `@ivar` getter/setter or `CallFrame` dispatch
+    pub vtable: Vec<MethodEntry>,
 }
 
 #[derive(Debug, Clone)]

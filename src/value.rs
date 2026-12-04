@@ -16,6 +16,7 @@ pub enum Value {
     Nil,
     Str(Rc<String>),
     Array(Rc<RefCell<Vec<Value>>>),
+    Hash(Rc<RefCell<Vec<(Value, Value)>>>),
     Object(Rc<RefCell<ObjectInstance>>),
 }
 
@@ -49,6 +50,20 @@ impl Value {
                     .collect();
                 format!("[{}]", parts.join(", "))
             }
+            Value::Hash(entries) => {
+                let borrowed = entries.borrow();
+                let parts: Vec<String> = borrowed
+                    .iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{}=>{}",
+                            k.to_inspect_string(class_names),
+                            v.to_inspect_string(class_names)
+                        )
+                    })
+                    .collect();
+                format!("{{{}}}", parts.join(", "))
+            }
             Value::Object(obj) => {
                 let borrowed = obj.borrow();
                 let cname = class_names
@@ -81,6 +96,17 @@ impl Value {
                 let ba = a.borrow();
                 let bb = b.borrow();
                 ba.len() == bb.len() && ba.iter().zip(bb.iter()).all(|(x, y)| x.equals(y))
+            }
+            (Value::Hash(a), Value::Hash(b)) => {
+                let ba = a.borrow();
+                let bb = b.borrow();
+                ba.len() == bb.len()
+                    && ba.iter().all(|(ka, va)| {
+                        bb.iter()
+                            .find(|(kb, _)| ka.equals(kb))
+                            .map(|(_, vb)| va.equals(vb))
+                            .unwrap_or(false)
+                    })
             }
             (Value::Object(a), Value::Object(b)) => Rc::ptr_eq(a, b),
             _ => false,

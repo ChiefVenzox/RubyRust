@@ -113,8 +113,13 @@ def short_rustc(ver_str: str) -> str:
 
 
 def render_hero_live_race(data: dict) -> None:
-    """GIF 1: Real-time Execution Race across all 6 benchmarks."""
-    W, H = 960, 590
+    """GIF 1: Real-time Execution Race across all benchmarks."""
+    benches = data["benchmarks"]
+    start_y = 106
+    lane_h = 62
+    dock_y = start_y + len(benches) * lane_h + 6
+    W, H = 960, dock_y + 92
+
     f_title = load_font(False, True, 21)
     f_sub = load_font(True, False, 12)
     f_badge = load_font(True, True, 12)
@@ -124,12 +129,11 @@ def render_hero_live_race(data: dict) -> None:
     f_kpi_val = load_font(False, True, 19)
     f_kpi_lbl = load_font(False, False, 12)
 
-    benches = data["benchmarks"]
     ruby_lbl = short_ruby(data["ruby_version"])
     rustc_lbl = short_rustc(data["rustc_version"])
     cpu_lbl = data["cpu_model"].replace("(R)", "").replace("(TM)", "").strip()
 
-    # Normalize race timeline so every runner across all 6 workloads reaches 100% at final frame
+    # Normalize race timeline so every runner across all workloads reaches 100% at final frame
     max_race_ms = max(
         max(b["cruby"]["median_ms"], b["vm"]["median_ms"], b["aot"]["median_ms"])
         for b in benches
@@ -174,22 +178,20 @@ def render_hero_live_race(data: dict) -> None:
 
         d.text((W - 235, ly), f"Sim Clock: {sim_ms:6.1f} ms", font=f_mono_b, fill=GOLD)
 
-        # 6 Race lanes
-        start_y = 106
-        lane_h = 64
-        bar_x0 = 238
-        bar_w = 450
+        # Race lanes
+        bar_x0 = 272
+        bar_w = 420
 
         for idx, b in enumerate(benches):
             y0 = start_y + idx * lane_h
             d.rounded_rectangle((28, y0, W - 28, y0 + lane_h - 6), radius=8, fill=BG_PANEL, outline=(36, 42, 50))
 
             # Workload title & verified output preview
-            d.text((40, y0 + 9), b["title"], font=f_row_title, fill=TEXT_MAIN)
+            d.text((40, y0 + 8), b["title"], font=f_row_title, fill=TEXT_MAIN)
             preview = b["output_preview"]
             if len(preview) > 27:
                 preview = preview[:25] + ".."
-            d.text((40, y0 + 31), preview, font=f_mono, fill=TEXT_DIM)
+            d.text((40, y0 + 30), preview, font=f_mono, fill=TEXT_DIM)
 
             c_ms = b["cruby"]["median_ms"]
             v_ms = b["vm"]["median_ms"]
@@ -207,7 +209,7 @@ def render_hero_live_race(data: dict) -> None:
             ]
 
             for r_i, (prog, col, right_txt, txt_col) in enumerate(rows):
-                ry = y0 + 8 + r_i * 16
+                ry = y0 + 7 + r_i * 15
                 d.rounded_rectangle((bar_x0, ry, bar_x0 + bar_w, ry + 11), radius=4, fill=BG_TRACK)
                 fill_w = max(6, int(bar_w * prog)) if prog > 0 else 0
                 if fill_w > 0:
@@ -216,7 +218,6 @@ def render_hero_live_race(data: dict) -> None:
                 d.text((bar_x0 + bar_w + 14, ry - 2), right_txt, font=f_mono_b if prog >= 1.0 else f_mono, fill=status_col)
 
         # Bottom KPI summary dock
-        dock_y = 496
         avg_cruby_rss = sum(b["cruby"]["peak_rss_kb"] for b in benches) / len(benches)
         avg_aot_rss = sum(b["aot"]["peak_rss_kb"] for b in benches) / len(benches)
         rss_ratio = avg_cruby_rss / max(avg_aot_rss, 1.0)
@@ -242,12 +243,13 @@ def render_hero_live_race(data: dict) -> None:
 
 def render_terminal_bench_session(data: dict) -> None:
     """GIF 2: Authentic CLI Session Recording of `rubyrust bench --runs 5`."""
-    W, H = 960, 520
+    benches = data["benchmarks"]
+    W = 960
+    H = max(520, 405 + len(benches) * 20)
     f_mono = load_font(True, False, 13)
     f_mono_b = load_font(True, True, 13)
     f_win = load_font(False, True, 13)
 
-    benches = data["benchmarks"]
     st = data["startup"]
 
     cmd_str = f"$ rubyrust bench --runs {data['runs_per_engine']}"
@@ -366,15 +368,18 @@ def render_terminal_bench_session(data: dict) -> None:
 
 
 def render_speedup_breakdown(data: dict) -> None:
-    """GIF 3: Animated Speedup Multiplier Chart (Log/Sqrt-scaled visual bars + exact real numbers)."""
-    W, H = 960, 520
+    """GIF 3: Animated Speedup Multiplier Chart (Sqrt-scaled visual bars + exact real numbers)."""
+    benches = data["benchmarks"]
+    y_top = 92
+    row_h = 64
+    W, H = 960, y_top + len(benches) * row_h + 22
+
     f_title = load_font(False, True, 19)
     f_sub = load_font(True, False, 12)
     f_lbl = load_font(False, True, 14)
     f_mono = load_font(True, False, 12)
     f_mono_b = load_font(True, True, 12)
 
-    benches = data["benchmarks"]
     ruby_lbl = short_ruby(data["ruby_version"])
     max_speedup = max(max(b["aot_speedup"], b["vm_speedup"]) for b in benches)
 
@@ -402,16 +407,14 @@ def render_speedup_breakdown(data: dict) -> None:
         d.rounded_rectangle((W - 150, 30, W - 136, 44), radius=3, fill=VM_CYAN)
         d.text((W - 130, 29), "RubyRust VM", font=f_mono_b, fill=VM_BRIGHT)
 
-        bar_x0 = 245
-        max_bar_w = 470
-        y_top = 92
-        row_h = 66
+        bar_x0 = 275
+        max_bar_w = 445
 
         for i, b in enumerate(benches):
             ry = y_top + i * row_h
             d.rounded_rectangle((28, ry, W - 28, ry + row_h - 8), radius=8, fill=BG_PANEL, outline=(36, 42, 50))
-            d.text((42, ry + 10), b["title"], font=f_lbl, fill=TEXT_MAIN)
-            d.text((42, ry + 32), f"CRuby: {fmt_ms(b['cruby']['median_ms'])}", font=f_mono, fill=(251, 113, 133))
+            d.text((42, ry + 9), b["title"], font=f_lbl, fill=TEXT_MAIN)
+            d.text((42, ry + 31), f"CRuby: {fmt_ms(b['cruby']['median_ms'])}", font=f_mono, fill=(251, 113, 133))
 
             aot_sp = b["aot_speedup"] * k
             vm_sp = b["vm_speedup"] * k
@@ -421,22 +424,22 @@ def render_speedup_breakdown(data: dict) -> None:
             w_vm = int(max_bar_w * math.sqrt(max(vm_sp, 0.0) / max_speedup))
 
             # AOT Bar
-            d.rounded_rectangle((bar_x0, ry + 10, bar_x0 + max_bar_w, ry + 25), radius=5, fill=BG_TRACK)
+            d.rounded_rectangle((bar_x0, ry + 9, bar_x0 + max_bar_w, ry + 24), radius=5, fill=BG_TRACK)
             if w_aot > 4:
-                d.rounded_rectangle((bar_x0, ry + 10, bar_x0 + w_aot, ry + 25), radius=5, fill=RUST_AMBER)
+                d.rounded_rectangle((bar_x0, ry + 9, bar_x0 + w_aot, ry + 24), radius=5, fill=RUST_AMBER)
             d.text(
-                (bar_x0 + max_bar_w + 14, ry + 9),
+                (bar_x0 + max_bar_w + 14, ry + 8),
                 f"{aot_sp:6.2f}x  ({fmt_ms(b['aot']['median_ms'])})",
                 font=f_mono_b,
                 fill=GOLD,
             )
 
             # VM Bar
-            d.rounded_rectangle((bar_x0, ry + 32, bar_x0 + max_bar_w, ry + 47), radius=5, fill=BG_TRACK)
+            d.rounded_rectangle((bar_x0, ry + 31, bar_x0 + max_bar_w, ry + 46), radius=5, fill=BG_TRACK)
             if w_vm > 4:
-                d.rounded_rectangle((bar_x0, ry + 32, bar_x0 + w_vm, ry + 47), radius=5, fill=VM_CYAN)
+                d.rounded_rectangle((bar_x0, ry + 31, bar_x0 + w_vm, ry + 46), radius=5, fill=VM_CYAN)
             d.text(
-                (bar_x0 + max_bar_w + 14, ry + 31),
+                (bar_x0 + max_bar_w + 14, ry + 30),
                 f"{vm_sp:6.2f}x  ({fmt_ms(b['vm']['median_ms'])})",
                 font=f_mono_b,
                 fill=VM_BRIGHT,
@@ -461,7 +464,7 @@ def render_memory_and_startup(data: dict) -> None:
     st = data["startup"]
     ruby_lbl = short_ruby(data["ruby_version"])
 
-    # Peak RSS across suite (max RSS observed across the 6 benchmarks)
+    # Peak RSS across suite
     max_rss_cruby_mb = max(b["cruby"]["peak_rss_kb"] for b in benches) / 1024.0
     max_rss_vm_mb = max(b["vm"]["peak_rss_kb"] for b in benches) / 1024.0
     max_rss_aot_mb = max(b["aot"]["peak_rss_kb"] for b in benches) / 1024.0
@@ -493,12 +496,12 @@ def render_memory_and_startup(data: dict) -> None:
         d.text((46, 98), "Peak Resident Memory (MB — Lower is Better)", font=f_panel, fill=TEXT_MAIN)
 
         mem_groups = [
-            ("Suite Peak RSS (Sieve 5M)", [
+            (f"Suite Max Peak RSS ({len(benches)} Workloads)", [
                 (ruby_lbl, max_rss_cruby_mb, RUBY_RED, (251, 113, 133)),
                 ("RubyRust VM", max_rss_vm_mb, VM_CYAN, VM_BRIGHT),
                 ("RubyRust AOT", max_rss_aot_mb, AOT_GREEN, AOT_BRIGHT),
             ]),
-            ("Suite Mean RSS (6 Workloads)", [
+            (f"Suite Mean RSS ({len(benches)} Workloads)", [
                 (ruby_lbl, avg_rss_cruby_mb, RUBY_RED, (251, 113, 133)),
                 ("RubyRust VM", avg_rss_vm_mb, VM_CYAN, VM_BRIGHT),
                 ("RubyRust AOT", avg_rss_aot_mb, AOT_GREEN, AOT_BRIGHT),

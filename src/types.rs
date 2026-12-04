@@ -12,6 +12,7 @@ pub enum Ty {
     Str,
     Nullable(Box<Ty>),
     Array(Box<Ty>),
+    Hash(Box<Ty>, Box<Ty>),
     Class(String),
     Dynamic,
 }
@@ -48,6 +49,9 @@ impl Ty {
             }
 
             (Ty::Array(ea), Ty::Array(eb)) => Ty::Array(Box::new(ea.unify(eb))),
+            (Ty::Hash(ka, va), Ty::Hash(kb, vb)) => {
+                Ty::Hash(Box::new(ka.unify(kb)), Box::new(va.unify(vb)))
+            }
             _ => Ty::Dynamic,
         }
     }
@@ -67,6 +71,7 @@ impl Ty {
                 }
             },
             Ty::Array(inner) => Ty::Array(Box::new(inner.finalize())),
+            Ty::Hash(k, v) => Ty::Hash(Box::new(k.finalize()), Box::new(v.finalize())),
             other => other.clone(),
         }
     }
@@ -90,6 +95,7 @@ impl fmt::Display for Ty {
             Ty::Str => write!(f, "String"),
             Ty::Nullable(inner) => write!(f, "{}?", inner),
             Ty::Array(inner) => write!(f, "Array<{}>", inner),
+            Ty::Hash(k, v) => write!(f, "Hash<{}, {}>", k, v),
             Ty::Class(c) => write!(f, "{}", c),
             Ty::Dynamic => write!(f, "Dynamic"),
         }
@@ -97,10 +103,10 @@ impl fmt::Display for Ty {
 }
 
 /// Computes the Ruby result type of short-circuit `&&` / `||`.
-/// In Ruby, ONLY `false` and `nil` are falsy; `0`, `0.0`, `""`, `[]`, and objects are always truthy.
+/// In Ruby, ONLY `false` and `nil` are falsy; `0`, `0.0`, `""`, `[]`, `{}`, and objects are always truthy.
 pub fn logical_result_ty(op: BinOp, lhs: &Ty, rhs: &Ty) -> Ty {
     match lhs {
-        Ty::Int | Ty::Float | Ty::Str | Ty::Array(_) | Ty::Class(_) => {
+        Ty::Int | Ty::Float | Ty::Str | Ty::Array(_) | Ty::Hash(_, _) | Ty::Class(_) => {
             if op == BinOp::And {
                 rhs.clone()
             } else {
@@ -114,6 +120,7 @@ pub fn logical_result_ty(op: BinOp, lhs: &Ty, rhs: &Ty) -> Ty {
                 rhs.clone()
             }
         }
+        Ty::Nullable(inner) if op == BinOp::Or => inner.unify(rhs),
         Ty::Unknown => Ty::Unknown,
         Ty::Bool | Ty::Nullable(_) | Ty::Dynamic => lhs.unify(rhs),
     }
@@ -453,18 +460,33 @@ fn infer_stmts(stmts: &[Stmt], scope: &mut ScopeCtx, env: &mut TypeEnv) {
                         }
                     }
                     AssignTarget::Index { object, index } => {
-                        let _ = infer_expr(index, scope, env);
+                        let ity = infer_expr(index, scope, env);
                         let oty = infer_expr(object, scope, env);
+                        let expected_container = if matches!(oty, Ty::Hash(_, _)) {
+                            Ty::Hash(Box::new(ity), Box::new(vty))
+                        } else {
+                            Ty::Array(Box::new(vty))
+                        };
                         if let Expr::Var(vname) = object.as_ref() {
-                            let arr_ty = Ty::Array(Box::new(vty));
                             if scope.is_top_level && is_constant_name(vname) {
                                 let key = format!("top::{}", vname);
-                                let merged = env.apply_slot_taint(&key, oty.unify(&arr_ty));
+                                let merged =
+                                    env.apply_slot_taint(&key, oty.unify(&expected_container));
                                 env.constants.insert(vname.clone(), merged);
                             } else {
                                 let key = format!("{}::{}", scope.scope_prefix, vname);
-                                let merged = env.apply_slot_taint(&key, oty.unify(&arr_ty));
+                                let merged =
+                                    env.apply_slot_taint(&key, oty.unify(&expected_container));
                                 scope.locals.insert(vname.clone(), merged);
+                            }
+                        } else if let Expr::IVar(ivar) = object.as_ref() {
+                            if let Some(cname) = &scope.current_class {
+                                let key = format!("cls_fld::{}::{}", cname, ivar);
+                                let merged =
+                                    env.apply_slot_taint(&key, oty.unify(&expected_container));
+                                if let Some(csig) = env.classes.get_mut(cname) {
+                                    csig.fields.insert(ivar.clone(), merged);
+                                }
                             }
                         }
                     }
@@ -507,6 +529,7 @@ fn infer_stmts(stmts: &[Stmt], scope: &mut ScopeCtx, env: &mut TypeEnv) {
                 }
                 infer_stmts(else_body, scope, env);
             }
+            Stmt::Case { .. } => unreachable!("Stmt::Case is desugared in parser"),
             Stmt::While { cond, body } => {
                 let _ = infer_expr(cond, scope, env);
                 infer_stmts(body, scope, env);
@@ -557,6 +580,27 @@ fn infer_stmts(stmts: &[Stmt], scope: &mut ScopeCtx, env: &mut TypeEnv) {
                 let _ = infer_expr(expr, scope, env);
             }
         }
+    }
+}
+
+fn numeric_arith_ty(lty: &Ty, rty: &Ty) -> Ty {
+    let unwrap_num = |t: &Ty| -> Option<Ty> {
+        match t {
+            Ty::Int => Some(Ty::Int),
+            Ty::Float => Some(Ty::Float),
+            Ty::Nullable(inner) if matches!(inner.as_ref(), Ty::Int | Ty::Float) => {
+                Some((**inner).clone())
+            }
+            _ => None,
+        }
+    };
+    if *lty == Ty::Unknown || *rty == Ty::Unknown {
+        return Ty::Unknown;
+    }
+    match (unwrap_num(lty), unwrap_num(rty)) {
+        (Some(Ty::Int), Some(Ty::Int)) => Ty::Int,
+        (Some(_), Some(_)) => Ty::Float,
+        _ => Ty::Dynamic,
     }
 }
 
@@ -613,6 +657,22 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
             };
             Ty::Array(Box::new(elem))
         }
+        Expr::RangeToArray { start, end, .. } => {
+            let _ = infer_expr(start, scope, env);
+            let _ = infer_expr(end, scope, env);
+            Ty::Array(Box::new(Ty::Int))
+        }
+        Expr::HashLit(entries) => {
+            let mut kty = Ty::Unknown;
+            let mut vty = Ty::Unknown;
+            for (k, v) in entries {
+                let kt = infer_expr(k, scope, env);
+                let vt = infer_expr(v, scope, env);
+                kty = kty.unify(&kt);
+                vty = vty.unify(&vt);
+            }
+            Ty::Hash(Box::new(kty), Box::new(vty))
+        }
         Expr::Unary { op, expr: inner } => {
             let ity = infer_expr(inner, scope, env);
             match op {
@@ -657,31 +717,23 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
                 BinOp::Mod => {
                     if lty == Ty::Str {
                         Ty::Str
-                    } else if lty == Ty::Float || rty == Ty::Float {
-                        Ty::Float
-                    } else if lty == Ty::Int && rty == Ty::Int {
-                        Ty::Int
-                    } else if lty == Ty::Unknown || rty == Ty::Unknown {
-                        Ty::Unknown
                     } else {
-                        Ty::Dynamic
+                        numeric_arith_ty(&lty, &rty)
                     }
                 }
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Pow => {
                     if *op == BinOp::Add && lty == Ty::Str && rty == Ty::Str {
                         return Ty::Str;
                     }
+                    if *op == BinOp::Add {
+                        if let (Ty::Array(ea), Ty::Array(eb)) = (&lty, &rty) {
+                            return Ty::Array(Box::new(ea.unify(eb)));
+                        }
+                    }
                     if *op == BinOp::Mul && lty == Ty::Str && rty == Ty::Int {
                         return Ty::Str;
                     }
-                    match (&lty, &rty) {
-                        (Ty::Int, Ty::Int) => Ty::Int,
-                        (Ty::Float, Ty::Float) | (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int) => {
-                            Ty::Float
-                        }
-                        (Ty::Unknown, _) | (_, Ty::Unknown) => Ty::Unknown,
-                        _ => Ty::Dynamic,
-                    }
+                    numeric_arith_ty(&lty, &rty)
                 }
             }
         }
@@ -697,9 +749,26 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
         }
         Expr::Index { object, index } => {
             let oty = infer_expr(object, scope, env);
-            let _ = infer_expr(index, scope, env);
+            let ity = infer_expr(index, scope, env);
             match oty {
                 Ty::Array(inner) => *inner,
+                Ty::Hash(kty, vty) => {
+                    let merged_hash = Ty::Hash(Box::new(kty.unify(&ity)), vty.clone());
+                    if let Expr::Var(vname) = object.as_ref() {
+                        if scope.is_top_level && is_constant_name(vname) {
+                            env.constants.insert(vname.clone(), merged_hash);
+                        } else {
+                            scope.locals.insert(vname.clone(), merged_hash);
+                        }
+                    } else if let Expr::IVar(ivar) = object.as_ref() {
+                        if let Some(cname) = &scope.current_class {
+                            if let Some(csig) = env.classes.get_mut(cname) {
+                                csig.fields.insert(ivar.clone(), merged_hash);
+                            }
+                        }
+                    }
+                    Ty::make_nullable(*vty)
+                }
                 Ty::Str => Ty::Str,
                 Ty::Unknown => Ty::Unknown,
                 _ => Ty::Dynamic,
@@ -723,8 +792,6 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
                 "sprintf" | "format" => Ty::Str,
                 _ => {
                     if env.functions.contains_key(name) {
-                        let param_names: Vec<String> = Vec::new();
-                        let _ = param_names;
                         let sig = env.functions.get_mut(name).unwrap();
                         for (i, aty) in arg_tys.iter().enumerate() {
                             if i < sig.params.len() {
@@ -783,13 +850,67 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
                 (_, "to_i") => Ty::Int,
                 (_, "to_f") => Ty::Float,
                 (_, "to_s") => Ty::Str,
+                (Ty::Array(elem), "to_a") => Ty::Array(elem),
                 (Ty::Int, "abs") => Ty::Int,
                 (Ty::Float, "abs") | (Ty::Float, "sqrt") => Ty::Float,
                 (Ty::Int, "even?") | (Ty::Int, "odd?") => Ty::Bool,
-                (Ty::Array(_), "length") | (Ty::Array(_), "size") => Ty::Int,
+                (Ty::Array(_), "length") | (Ty::Array(_), "size") | (Ty::Array(_), "count") => {
+                    Ty::Int
+                }
+                (Ty::Hash(_, _), "length")
+                | (Ty::Hash(_, _), "size")
+                | (Ty::Hash(_, _), "count") => Ty::Int,
                 (Ty::Str, "length") | (Ty::Str, "size") => Ty::Int,
-                (Ty::Array(_), "empty?") | (Ty::Str, "empty?") => Ty::Bool,
+                (Ty::Array(_), "empty?") | (Ty::Hash(_, _), "empty?") | (Ty::Str, "empty?") => {
+                    Ty::Bool
+                }
                 (Ty::Array(_), "include?") | (Ty::Str, "include?") => Ty::Bool,
+                (Ty::Hash(kty, vty), "key?" | "has_key?" | "include?" | "member?") => {
+                    if let Some(first_arg) = arg_tys.first() {
+                        if let Expr::Var(vname) = receiver.as_ref() {
+                            let merged = Ty::Hash(Box::new(kty.unify(first_arg)), vty);
+                            if scope.is_top_level && is_constant_name(vname) {
+                                env.constants.insert(vname.clone(), merged);
+                            } else {
+                                scope.locals.insert(vname.clone(), merged);
+                            }
+                        }
+                    }
+                    Ty::Bool
+                }
+                (Ty::Hash(kty, _), "keys") => Ty::Array(kty),
+                (Ty::Hash(_, vty), "values") => Ty::Array(vty),
+                (Ty::Hash(kty, vty), "fetch") => {
+                    if let Some(first_arg) = arg_tys.first() {
+                        if let Expr::Var(vname) = receiver.as_ref() {
+                            let merged = Ty::Hash(Box::new(kty.unify(first_arg)), vty.clone());
+                            if scope.is_top_level && is_constant_name(vname) {
+                                env.constants.insert(vname.clone(), merged);
+                            } else {
+                                scope.locals.insert(vname.clone(), merged);
+                            }
+                        }
+                    }
+                    if let Some(def_ty) = arg_tys.get(1) {
+                        vty.unify(def_ty)
+                    } else {
+                        *vty
+                    }
+                }
+                (Ty::Hash(kty, vty), "delete") => {
+                    if let Some(first_arg) = arg_tys.first() {
+                        if let Expr::Var(vname) = receiver.as_ref() {
+                            let merged = Ty::Hash(Box::new(kty.unify(first_arg)), vty.clone());
+                            if scope.is_top_level && is_constant_name(vname) {
+                                env.constants.insert(vname.clone(), merged);
+                            } else {
+                                scope.locals.insert(vname.clone(), merged);
+                            }
+                        }
+                    }
+                    Ty::make_nullable(*vty)
+                }
+                (Ty::Array(elem), "first" | "last") => Ty::make_nullable(*elem),
                 (Ty::Str, "upcase") | (Ty::Str, "downcase") | (Ty::Str, "reverse") => Ty::Str,
                 (Ty::Array(elem), "push") => {
                     if let Some(first_arg) = arg_tys.first() {
@@ -850,6 +971,31 @@ fn infer_expr(expr: &Expr, scope: &mut ScopeCtx, env: &mut TypeEnv) -> Ty {
                     Ty::Dynamic
                 }
                 (Ty::Unknown, _) => Ty::Unknown,
+                _ => Ty::Dynamic,
+            }
+        }
+        Expr::BlockCall {
+            receiver,
+            method,
+            param,
+            body,
+            value,
+        } => {
+            let rty = infer_expr(receiver, scope, env);
+            let elem_ty = match rty {
+                Ty::Array(inner) => *inner,
+                Ty::Unknown => Ty::Unknown,
+                _ => Ty::Dynamic,
+            };
+            let prev = scope.locals.get(param).cloned().unwrap_or(Ty::Unknown);
+            scope.locals.insert(param.clone(), prev.unify(&elem_ty));
+            infer_stmts(body, scope, env);
+            let val_ty = infer_expr(value, scope, env);
+            match method.as_str() {
+                "map" => Ty::Array(Box::new(val_ty)),
+                "select" | "reject" => Ty::Array(Box::new(elem_ty)),
+                "count" => Ty::Int,
+                "any?" | "all?" => Ty::Bool,
                 _ => Ty::Dynamic,
             }
         }
@@ -1132,6 +1278,7 @@ fn collect_aliases_stmts(
                 }
                 collect_aliases_stmts(else_body, sc, env, fn_params, cls_method_params, ds);
             }
+            Stmt::Case { .. } => unreachable!("Stmt::Case is desugared in parser"),
             Stmt::While { cond, body } => {
                 collect_aliases_expr(cond, sc, env, fn_params, cls_method_params, ds);
                 collect_aliases_stmts(body, sc, env, fn_params, cls_method_params, ds);
@@ -1253,6 +1400,26 @@ fn collect_aliases_expr(
             collect_aliases_expr(len, sc, env, fn_params, cls_method_params, ds);
             collect_aliases_expr(value, sc, env, fn_params, cls_method_params, ds);
         }
+        Expr::RangeToArray { start, end, .. } => {
+            collect_aliases_expr(start, sc, env, fn_params, cls_method_params, ds);
+            collect_aliases_expr(end, sc, env, fn_params, cls_method_params, ds);
+        }
+        Expr::HashLit(entries) => {
+            for (k, v) in entries {
+                collect_aliases_expr(k, sc, env, fn_params, cls_method_params, ds);
+                collect_aliases_expr(v, sc, env, fn_params, cls_method_params, ds);
+            }
+        }
+        Expr::BlockCall {
+            receiver,
+            body,
+            value,
+            ..
+        } => {
+            collect_aliases_expr(receiver, sc, env, fn_params, cls_method_params, ds);
+            collect_aliases_stmts(body, sc, env, fn_params, cls_method_params, ds);
+            collect_aliases_expr(value, sc, env, fn_params, cls_method_params, ds);
+        }
         Expr::Unary { expr: inner, .. } => {
             collect_aliases_expr(inner, sc, env, fn_params, cls_method_params, ds);
         }
@@ -1288,10 +1455,93 @@ fn collect_aliases_expr(
 enum ActiveBound {
     /// Inside `for idx in 0...N`
     RangeExclZeroTo { idx_var: String, len_var: String },
-    /// Inside `while idx <= limit`
+    /// Inside `while idx < N` (valid prior to any mutation of `idx` or `N` in the body)
+    WhileLt { idx_var: String, len_var: String },
+    /// Inside `while idx <= limit` (valid prior to any mutation of `idx` or `limit` in the body)
     WhileLe { idx_var: String, limit_var: String },
     /// Prior numeric comparison `arr[idx] < ...` or `arr[idx] > ...` verified non-nil in-bounds
     ComparedInBounds { arr_var: String, idx_var: String },
+}
+
+fn bound_mentions_var(b: &ActiveBound, v: &str) -> bool {
+    match b {
+        ActiveBound::RangeExclZeroTo { idx_var, len_var }
+        | ActiveBound::WhileLt { idx_var, len_var } => idx_var == v || len_var == v,
+        ActiveBound::WhileLe { idx_var, limit_var } => idx_var == v || limit_var == v,
+        ActiveBound::ComparedInBounds { arr_var, idx_var } => arr_var == v || idx_var == v,
+    }
+}
+
+fn bound_mutated_in(b: &ActiveBound, stmts: &[Stmt]) -> bool {
+    match b {
+        ActiveBound::RangeExclZeroTo { idx_var, len_var }
+        | ActiveBound::WhileLt { idx_var, len_var } => {
+            stmts_assign_var(stmts, idx_var) || stmts_assign_var(stmts, len_var)
+        }
+        ActiveBound::WhileLe { idx_var, limit_var } => {
+            stmts_assign_var(stmts, idx_var) || stmts_assign_var(stmts, limit_var)
+        }
+        ActiveBound::ComparedInBounds { arr_var, idx_var } => {
+            stmts_assign_var(stmts, arr_var) || stmts_assign_var(stmts, idx_var)
+        }
+    }
+}
+
+fn check_index_writes_expr(
+    root_stmts: &[Stmt],
+    expr: &Expr,
+    sc: &AliasScope,
+    ds: &mut DisjointSet,
+) {
+    match expr {
+        Expr::BlockCall {
+            receiver,
+            body,
+            value,
+            ..
+        } => {
+            check_index_writes_expr(root_stmts, receiver, sc, ds);
+            check_index_writes_scope(root_stmts, body, sc, &mut Vec::new(), ds);
+            check_index_writes_expr(root_stmts, value, sc, ds);
+        }
+        Expr::Binary { left, right, .. } => {
+            check_index_writes_expr(root_stmts, left, sc, ds);
+            check_index_writes_expr(root_stmts, right, sc, ds);
+        }
+        Expr::Unary { expr: inner, .. } => check_index_writes_expr(root_stmts, inner, sc, ds),
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            check_index_writes_expr(root_stmts, cond, sc, ds);
+            check_index_writes_expr(root_stmts, then_expr, sc, ds);
+            check_index_writes_expr(root_stmts, else_expr, sc, ds);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                check_index_writes_expr(root_stmts, a, sc, ds);
+            }
+        }
+        Expr::MethodCall { receiver, args, .. } => {
+            check_index_writes_expr(root_stmts, receiver, sc, ds);
+            for a in args {
+                check_index_writes_expr(root_stmts, a, sc, ds);
+            }
+        }
+        Expr::ArrayLit(es) => {
+            for e in es {
+                check_index_writes_expr(root_stmts, e, sc, ds);
+            }
+        }
+        Expr::HashLit(entries) => {
+            for (k, v) in entries {
+                check_index_writes_expr(root_stmts, k, sc, ds);
+                check_index_writes_expr(root_stmts, v, sc, ds);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn check_index_writes_scope(
@@ -1307,13 +1557,7 @@ fn check_index_writes_scope(
             Stmt::Assign { target, value } => {
                 match target {
                     AssignTarget::Var(v) => {
-                        // Invalidate any ComparedInBounds bound mentioning mutated variable `v`
-                        bounds.retain(|b| match b {
-                            ActiveBound::ComparedInBounds { arr_var, idx_var } => {
-                                arr_var != v && idx_var != v
-                            }
-                            _ => true,
-                        });
+                        bounds.retain(|b| !bound_mentions_var(b, v));
                     }
                     AssignTarget::Index { object, index } => {
                         if !is_proven_dense_write(object, index, root_stmts, sc, bounds, ds) {
@@ -1322,24 +1566,31 @@ fn check_index_writes_scope(
                     }
                     _ => {}
                 }
-                let _ = value;
+                check_index_writes_expr(root_stmts, value, sc, ds);
             }
             Stmt::While { cond, body } => {
-                let mut loop_bounds = bounds.clone();
-                if let Expr::Binary {
-                    op: BinOp::Le,
-                    left,
-                    right,
-                } = cond
-                {
+                let mut loop_bounds: Vec<ActiveBound> = bounds
+                    .iter()
+                    .filter(|b| !bound_mutated_in(b, body))
+                    .cloned()
+                    .collect();
+                if let Expr::Binary { op, left, right } = cond {
                     if let (Expr::Var(iv), Expr::Var(lv)) = (left.as_ref(), right.as_ref()) {
-                        loop_bounds.push(ActiveBound::WhileLe {
-                            idx_var: iv.clone(),
-                            limit_var: lv.clone(),
-                        });
+                        if *op == BinOp::Le {
+                            loop_bounds.push(ActiveBound::WhileLe {
+                                idx_var: iv.clone(),
+                                limit_var: lv.clone(),
+                            });
+                        } else if *op == BinOp::Lt && sc.locals.get(iv) == Some(&Ty::Int) {
+                            loop_bounds.push(ActiveBound::WhileLt {
+                                idx_var: iv.clone(),
+                                len_var: lv.clone(),
+                            });
+                        }
                     }
                 }
                 check_index_writes_scope(root_stmts, body, sc, &mut loop_bounds, ds);
+                bounds.retain(|b| !bound_mutated_in(b, body));
 
                 // After `while arr[i] < pivot; i += 1; end`, if the loop exited normally,
                 // `arr[i]` just evaluated `<` or `>` without throwing TypeError on `nil`,
@@ -1355,7 +1606,11 @@ fn check_index_writes_scope(
                 inclusive: false,
                 body,
             } => {
-                let mut loop_bounds = bounds.clone();
+                let mut loop_bounds: Vec<ActiveBound> = bounds
+                    .iter()
+                    .filter(|b| !bound_mentions_var(b, var) && !bound_mutated_in(b, body))
+                    .cloned()
+                    .collect();
                 if matches!(start, Expr::Int(0)) {
                     if let Expr::Var(lv) = end {
                         if !stmts_assign_var(body, var) {
@@ -1367,10 +1622,16 @@ fn check_index_writes_scope(
                     }
                 }
                 check_index_writes_scope(root_stmts, body, sc, &mut loop_bounds, ds);
+                bounds.retain(|b| !bound_mentions_var(b, var) && !bound_mutated_in(b, body));
             }
-            Stmt::ForRange { body, .. } | Stmt::ForEach { body, .. } => {
-                let mut loop_bounds = bounds.clone();
+            Stmt::ForRange { var, body, .. } | Stmt::ForEach { var, body, .. } => {
+                let mut loop_bounds: Vec<ActiveBound> = bounds
+                    .iter()
+                    .filter(|b| !bound_mentions_var(b, var) && !bound_mutated_in(b, body))
+                    .cloned()
+                    .collect();
                 check_index_writes_scope(root_stmts, body, sc, &mut loop_bounds, ds);
+                bounds.retain(|b| !bound_mentions_var(b, var) && !bound_mutated_in(b, body));
             }
             Stmt::If {
                 cond,
@@ -1378,17 +1639,26 @@ fn check_index_writes_scope(
                 elsif_branches,
                 else_body,
             } => {
-                let _ = cond;
+                check_index_writes_expr(root_stmts, cond, sc, ds);
                 let mut tb = bounds.clone();
                 check_index_writes_scope(root_stmts, then_body, sc, &mut tb, ds);
-                for (_, eb) in elsif_branches {
+                for (ec, eb) in elsif_branches {
+                    check_index_writes_expr(root_stmts, ec, sc, ds);
                     let mut ebb = bounds.clone();
                     check_index_writes_scope(root_stmts, eb, sc, &mut ebb, ds);
                 }
                 let mut elb = bounds.clone();
                 check_index_writes_scope(root_stmts, else_body, sc, &mut elb, ds);
-                // Conservative after branching: clear transient ComparedInBounds
+                // Conservative after branching: clear transient bounds and any mutated outer bounds
                 bounds.truncate(saved_len);
+                bounds.retain(|b| {
+                    !bound_mutated_in(b, then_body)
+                        && !elsif_branches.iter().any(|(_, eb)| bound_mutated_in(b, eb))
+                        && !bound_mutated_in(b, else_body)
+                });
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) => {
+                check_index_writes_expr(root_stmts, e, sc, ds);
             }
             _ => {}
         }
@@ -1448,13 +1718,15 @@ fn is_proven_dense_write(
         return false;
     };
 
-    // Subcase 2a: `Array.new(N, fill)` with `for idx in 0...N`
+    // Subcase 2a: `Array.new(N, fill)` with `for idx in 0...N` or `while idx < N`
     if let (Expr::Var(n_var), Expr::Var(idx_var)) = (&len_expr, index) {
         if count_var_assigns(root_stmts, n_var) <= 1
+            && !assigned_after_array_fill(root_stmts, arr_name, n_var)
             && bounds.iter().any(|b| {
                 matches!(
                     b,
                     ActiveBound::RangeExclZeroTo { idx_var: iv, len_var: lv }
+                        | ActiveBound::WhileLt { idx_var: iv, len_var: lv }
                         if iv == idx_var && lv == n_var
                 )
             })
@@ -1471,7 +1743,9 @@ fn is_proven_dense_write(
     } = &len_expr
     {
         if let (Expr::Var(limit_var), Expr::Int(1)) = (left.as_ref(), right.as_ref()) {
-            if count_var_assigns(root_stmts, limit_var) == 0 {
+            if count_var_assigns(root_stmts, limit_var) <= 1
+                && !assigned_after_array_fill(root_stmts, arr_name, limit_var)
+            {
                 if matches!(index, Expr::Int(0) | Expr::Int(1)) {
                     return true;
                 }
@@ -1490,6 +1764,26 @@ fn is_proven_dense_write(
         }
     }
 
+    false
+}
+
+fn assigned_after_array_fill(stmts: &[Stmt], arr_name: &str, target_var: &str) -> bool {
+    let mut seen_fill = false;
+    for s in stmts {
+        if seen_fill {
+            if stmts_assign_var(std::slice::from_ref(s), target_var) {
+                return true;
+            }
+        } else if let Stmt::Assign {
+            target: AssignTarget::Var(v),
+            value: Expr::ArrayFill { .. },
+        } = s
+        {
+            if v == arr_name {
+                seen_fill = true;
+            }
+        }
+    }
     false
 }
 

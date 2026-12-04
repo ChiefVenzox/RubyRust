@@ -57,6 +57,12 @@ pub enum Expr {
         len: Box<Expr>,
         value: Box<Expr>,
     },
+    RangeToArray {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        inclusive: bool,
+    },
+    HashLit(Vec<(Expr, Expr)>),
     Unary {
         op: UnOp,
         expr: Box<Expr>,
@@ -84,6 +90,13 @@ pub enum Expr {
         method: String,
         args: Vec<Expr>,
     },
+    BlockCall {
+        receiver: Box<Expr>,
+        method: String,
+        param: String,
+        body: Vec<Stmt>,
+        value: Box<Expr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +109,11 @@ pub enum Stmt {
         cond: Expr,
         then_body: Vec<Stmt>,
         elsif_branches: Vec<(Expr, Vec<Stmt>)>,
+        else_body: Vec<Stmt>,
+    },
+    Case {
+        subject: Option<Expr>,
+        when_branches: Vec<(Vec<Expr>, Vec<Stmt>)>,
         else_body: Vec<Stmt>,
     },
     While {

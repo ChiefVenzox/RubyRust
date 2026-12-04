@@ -18,7 +18,8 @@ pub enum TokenKind {
 
     // Identifiers & Variables
     Ident(String),
-    IVar(String), // @field
+    Label(String), // `key:` hash symbol-key shorthand
+    IVar(String),  // @field
 
     // Keywords
     Def,
@@ -28,6 +29,8 @@ pub enum TokenKind {
     Elsif,
     Else,
     Unless,
+    Case,
+    When,
     While,
     Until,
     For,
