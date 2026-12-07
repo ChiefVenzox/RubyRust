@@ -534,9 +534,7 @@ impl VM {
                     } else if arr_v.tag() == TAG_STR {
                         let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let s = &self.strings[arr_v.payload_u32()];
-                        let chars: Vec<char> = s.chars().collect();
-                        let ridx = resolve_index(chars.len(), idx);
-                        let res = if let Some(&ch) = chars.get(ridx) {
+                        let res = if let Some(ch) = string_char_at(s, idx) {
                             self.alloc_str(ch.to_string())
                         } else {
                             VAL_NIL
@@ -962,9 +960,7 @@ impl VM {
                     } else if obj_v.tag() == TAG_STR {
                         let idx = self.get_int(idx_v).ok_or("Index must be Integer")?;
                         let s = &self.strings[obj_v.payload_u32()];
-                        let chars: Vec<char> = s.chars().collect();
-                        let ridx = resolve_index(chars.len(), idx);
-                        self.stack[sp - 1] = if let Some(&ch) = chars.get(ridx) {
+                        self.stack[sp - 1] = if let Some(ch) = string_char_at(s, idx) {
                             self.alloc_str(ch.to_string())
                         } else {
                             VAL_NIL
@@ -1742,5 +1738,14 @@ fn resolve_index(len: usize, idx: i64) -> usize {
         }
     } else {
         idx as usize
+    }
+}
+
+#[inline]
+fn string_char_at(s: &str, idx: i64) -> Option<char> {
+    if idx >= 0 {
+        s.chars().nth(idx as usize)
+    } else {
+        s.chars().rev().nth((idx.unsigned_abs() - 1) as usize)
     }
 }

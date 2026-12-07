@@ -67,6 +67,22 @@ puts(-8 % 2)
 }
 
 #[test]
+fn test_vm_unicode_string_indices() {
+    let src = r#"
+s = "Aé🙂Z"
+i = 1
+puts s[i]
+puts s[i + 1]
+puts s[-1]
+puts s[-4]
+puts s[4]
+puts s[-5]
+"#;
+    let (_, output) = eval_vm_capture(src).unwrap();
+    assert_eq!(output, "é\n🙂\nZ\nA\n\n\n");
+}
+
+#[test]
 fn test_implicit_returns_and_recursion() {
     let src = r#"
 def fib_branch(n)

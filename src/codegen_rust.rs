@@ -404,6 +404,25 @@ impl<'a> RustCodegen<'a> {
                             }
                         } else {
                             let idx_code = self.emit_expr_coerced(index, &Ty::Int, ctx)?;
+                            let array_code = if matches!(oty, Ty::Array(_))
+                                && is_simple_expr(index)
+                                && is_simple_expr(value)
+                            {
+                                match object.as_ref() {
+                                    Expr::Var(name)
+                                        if !is_constant_name(name)
+                                            && matches!(
+                                                ctx.locals.get(name),
+                                                Some(Ty::Array(_))
+                                            ) =>
+                                    {
+                                        format!("&v_{}", sanitize(name))
+                                    }
+                                    _ => obj_code.clone(),
+                                }
+                            } else {
+                                obj_code.clone()
+                            };
                             let elem_ty = match oty {
                                 Ty::Array(inner) => *inner,
                                 _ => Ty::Dynamic,
@@ -416,7 +435,7 @@ impl<'a> RustCodegen<'a> {
                             };
                             out.push_str(&format!(
                                 "{}{{ let __arr = {}; let __i = {}; let __v = {}; {}; }}\n",
-                                pad, obj_code, idx_code, val_code, setter_call
+                                pad, array_code, idx_code, val_code, setter_call
                             ));
                         }
                     }
@@ -906,9 +925,18 @@ impl<'a> RustCodegen<'a> {
             }
             Expr::Index { object, index } => {
                 let oty = self.env.expr_ty(object, ctx.locals, ctx.current_class);
-                let ocode = self.emit_expr(object, ctx)?;
+                let mut ocode = self.emit_expr(object, ctx)?;
                 match oty {
                     Ty::Array(ref inner) => {
+                        if is_simple_expr(index) {
+                            if let Expr::Var(name) = object.as_ref() {
+                                if !is_constant_name(name)
+                                    && matches!(ctx.locals.get(name), Some(Ty::Array(_)))
+                                {
+                                    ocode = format!("v_{}", sanitize(name));
+                                }
+                            }
+                        }
                         let icode = self.emit_expr_coerced(index, &Ty::Int, ctx)?;
                         match inner.as_ref() {
                             Ty::Nullable(_) => Ok(format!("{}.get_opt({})", ocode, icode)),
@@ -1740,6 +1768,14 @@ fn is_copy_ty(ty: &Ty) -> bool {
         Ty::Nullable(inner) => is_copy_ty(inner),
         _ => false,
     }
+}
+
+// These expressions cannot reassign the receiver while its index or value is evaluated.
+fn is_simple_expr(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Var(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil | Expr::Str(_)
+    )
 }
 
 fn rust_ty(ty: &Ty) -> String {
