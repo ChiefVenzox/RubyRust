@@ -13,7 +13,7 @@
   <a href="https://github.com/ChiefVenzox/RubyRust/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-8B5CF6" alt="v0.2.0 Release" /></a>
   <img src="https://img.shields.io/badge/rust-1.75%2B%20(zero%20deps)-F74C00?logo=rust" alt="Rust Zero Dependencies" />
   <img src="https://img.shields.io/badge/parity-CRuby%203.2%20verified-CC342D?logo=ruby" alt="CRuby Parity Verified" />
-  <img src="https://img.shields.io/badge/AOT%20GeoMean-20.66x%20faster%20(peak%2050.21x)-10B981" alt="20.66x AOT Speedup" />
+  <img src="https://img.shields.io/badge/AOT%20GeoMean-18.61x%20faster-10B981" alt="18.61x AOT geometric mean speedup" />
   <img src="https://img.shields.io/badge/unsafe%20blocks-0-brightgreen" alt="Zero Unsafe Rust" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </p>
@@ -22,66 +22,77 @@
 
 **RubyRust** (`rubyrust`) is a dual-engine Ruby execution and compilation toolchain written from scratch in **100% safe, zero-dependency Rust**. It runs standard `.rb` programs and inline `-e` snippets through two complementary execution engines verified bit-for-bit against **CRuby**:
 
-1. **`rubyrust run` / `rubyrust -e` / `rubyrust repl` — 64-Bit NaN-Boxed Register/Stack Bytecode VM**: Compiles Ruby source in memory to compact 3-address & immediate-fused bytecode with zero-frame inline `@ivar` accessor vtables and executes immediately with a **4.80 ms cold start** (**20.0x faster** startup than CRuby 3.2.3), outperforming CRuby 3.2.3 on **8 out of 8 workloads** (**1.26x geometric-mean speedup**, up to **1.84x faster**) with zero `rustc` wait time.
-2. **`rubyrust build` / `rubyrust exec` / `rubyrust --aot -e` — Whole-Program Type-Specializing Native AOT Compiler**: Performs fixed-point static type inference and flow-sensitive per-alias-group bounds/nullability specialization across Ruby constants, functions, arrays, insertion-ordered hashes, functional `Enumerable` pipelines, and classes, emitting unboxed safe Rust (`i64`, `f64`, `Option<T>`, `Cell<T>` object fields, `RrVec<T>`, `RrHash<K, V>`) compiled with `rustc -O3 -C target-cpu=native` and backed by a deterministic **FIPS 180-4 SHA-256 binary cache** (`.rubyrust-cache/`). Achieves a **20.66x geometric-mean speedup** (up to **50.21x faster**) and **3.0x lower average resident memory (RSS)** (up to **6.5x lower peak RSS**) than CRuby 3.2.3.
+1. **`rubyrust run` / `rubyrust -e` / `rubyrust repl` — Bytecode VM**: Compiles Ruby source to compact register and stack bytecode and executes it without a native compilation step. On the measured suite, the VM beats CRuby 3.2.3 on **9/10 workloads**, with a **1.43x geometric mean speedup**.
+2. **`rubyrust build` / `rubyrust exec` / `rubyrust --aot -e` — Native AOT compiler**: Infers types across Ruby functions, arrays, hashes, pipelines, and classes, then emits safe Rust compiled with `rustc -O3 -C target-cpu=native`. Its SHA-256 cache avoids recompilation on a hit. On the measured suite, AOT beats CRuby 3.2.3 on **9/10 workloads**, with an **18.61x geometric mean speedup**.
 
 ---
 
 ## Real Benchmark Results
 
-Every benchmark chart and animation in this repository is generated directly from real hardware measurements stored in [`benchmarks/results/latest.json`](benchmarks/results/latest.json) and [`benchmarks/results/latest.md`](benchmarks/results/latest.md) by running unmodified `.rb` files from [`benchmarks/suite/`](benchmarks/suite/) across all three engines.
+The charts and animations below are generated from real process timings in [`benchmarks/results/latest.json`](benchmarks/results/latest.json). All ten unmodified Ruby workloads in [`benchmarks/suite/`](benchmarks/suite/) ran on CRuby, the RubyRust VM, and standalone AOT binaries. The benchmark runner requires identical stdout for every workload.
 
-### Live CLI Benchmark Session
-
-<p align="center">
-  <img src="docs/assets/terminal-bench-session.gif" alt="RubyRust CLI Real Benchmark Suite Session" width="920" />
-</p>
-
-### Speedup Multipliers Over CRuby 3.2.3
+### Live Multi-Engine Race
 
 <p align="center">
-  <img src="docs/assets/speedup-breakdown.gif" alt="RubyRust VM and AOT Speedup Breakdown vs CRuby 3.2.3" width="920" />
+  <img src="docs/assets/hero-live-race.gif" alt="Measured execution race for ten RubyRust workloads" width="920" />
 </p>
 
-### Memory Footprint (Kernel `ru_maxrss`) & Cold-Start Latency
+### New String and Array Benchmarks
+
+The new [string indexing](benchmarks/suite/09_string_indexing.rb) workload makes 400,000 positive and negative character lookups. The new [dense array access](benchmarks/suite/10_dense_array_access.rb) workload performs 200,000 writes and 500,000 reads. The GIF below uses their measured medians; shorter bars mean less execution time.
 
 <p align="center">
-  <img src="docs/assets/memory-and-pipeline.gif" alt="RubyRust Peak Resident Memory and Cold-Start Latency Comparison" width="920" />
+  <img src="docs/assets/new-benchmarks.gif" alt="Measured CRuby, VM, and AOT times for string indexing and dense array access" width="920" />
 </p>
 
-### Complete Measured Telemetry Table
+### Benchmark Session and Speedups
 
-- **Hardware**: `Intel(R) Xeon(R) CPU @ 2.30GHz` (`x86_64`, AVX2 + FMA)
-- **Operating System**: `Linux 6.18.65`
-- **Baseline Interpreter**: `ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux-gnu]`
-- **Native Backend**: `rustc 1.100.0 (0ef1bc386 2026-11-09)` (`-C opt-level=3 -C codegen-units=1 -C target-cpu=native`)
-- **Methodology**: Full OS process-to-process wall-clock timing (`1` warmup + `5` timed process executions per engine), kernel peak resident set size via POSIX `wait4(ru_maxrss)`, and mandatory `stdout` equality assertion across all three engines.
+<p align="center">
+  <img src="docs/assets/terminal-bench-session.gif" alt="RubyRust ten-workload benchmark session" width="920" />
+</p>
 
-| Benchmark Workload | CRuby 3.2.3 (median) | RubyRust VM (median) | RubyRust AOT (median) | VM Speedup | AOT Speedup | CRuby Peak RSS | AOT Peak RSS | Verified `stdout` |
+<p align="center">
+  <img src="docs/assets/speedup-breakdown.gif" alt="Measured speedups across ten RubyRust workloads" width="920" />
+</p>
+
+### Memory and Startup
+
+<p align="center">
+  <img src="docs/assets/memory-and-pipeline.gif" alt="Measured peak memory and startup latency" width="920" />
+</p>
+
+### Complete Measured Telemetry
+
+- **Hardware**: `AMD EPYC 9V74 80-Core Processor`
+- **Operating system**: `Linux 6.18.64`
+- **Baseline interpreter**: `ruby 3.2.3 (2024-01-18 revision 52bb2ac0a6) [x86_64-linux]`
+- **Native backend**: `rustc 1.100.1 (20ddd0171 2026-11-25)` (`-C opt-level=3 -C codegen-units=1 -C target-cpu=native`)
+- **Method**: One warmup and 5 timed process executions per engine; median wall time, kernel peak RSS, and required stdout equality. Performance figures apply to this machine and build.
+
+| Workload | CRuby | VM | AOT | VM speed | AOT speed | CRuby RSS | AOT RSS | Verified output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 1,351.39 ms | 1,341.98 ms | **47.37 ms** | **1.01x** | **28.53x** | 20.5 MB | 9.2 MB | `fib(35) = 9227465` ✓ |
-| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,734.63 ms | 2,681.05 ms | **89.90 ms** | **1.02x** | **30.42x** | 20.6 MB | 9.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 970.70 ms | 679.91 ms | **80.38 ms** | **1.43x** | **12.08x** | 58.8 MB | **9.1 MB** | `primes(<=5000000) = 348513` ✓ |
-| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 2,452.52 ms | 2,001.18 ms | **53.28 ms** | **1.23x** | **46.03x** | 20.6 MB | 9.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 482.59 ms | 427.63 ms | **58.76 ms** | **1.13x** | **8.21x** | 22.5 MB | 9.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 645.26 ms | 570.50 ms | **17.04 ms** | **1.13x** | **37.87x** | 21.2 MB | 9.1 MB | `particles_ke = 2485841.4837` ✓ |
-| **[Hash Analytics (600k Ops)](benchmarks/suite/07_hash_frequency.rb)** | 191.24 ms | 104.13 ms | **43.38 ms** | **1.84x** | **4.41x** | 20.6 MB | 9.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
-| **[Enumerable Pipeline (1.8M)](benchmarks/suite/08_functional_pipeline.rb)** | 515.49 ms | 336.32 ms | **10.27 ms** | **1.53x** | **50.21x** | 30.5 MB | **9.0 MB** | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
-| **Geometric Mean** | **1.00x** | — | — | **1.26x** | **20.66x** | **26.9 MB** *(avg)* | **9.1 MB** *(avg)* | **8/8 Match (100%)** |
+| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 892.75 ms | 600.67 ms | **26.27 ms** | 1.49x | 33.99x | 14.0 MB | 8.1 MB | `fib(35) = 9227465` ✓ |
+| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,038.15 ms | 1,200.41 ms | **49.41 ms** | 1.70x | 41.25x | 14.0 MB | 8.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 402.17 ms | 295.92 ms | **17.77 ms** | 1.36x | 22.63x | 52.1 MB | 8.1 MB | `primes(<=5000000) = 348513` ✓ |
+| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 1,268.85 ms | 937.32 ms | **33.66 ms** | 1.35x | 37.69x | 14.2 MB | 8.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 303.18 ms | 203.14 ms | **28.18 ms** | 1.49x | 10.76x | 15.9 MB | 8.1 MB | `quicksort(250k) = 1074856771` ✓ |
+| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 350.50 ms | 281.42 ms | **7.13 ms** | 1.25x | 49.15x | 14.8 MB | 8.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **[Hash Analytics (600k Ops)](benchmarks/suite/07_hash_frequency.rb)** | 103.94 ms | 54.60 ms | **23.21 ms** | 1.90x | 4.48x | 14.1 MB | 8.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
+| **[Enumerable Pipeline (1.8M)](benchmarks/suite/08_functional_pipeline.rb)** | 214.48 ms | 150.57 ms | **3.59 ms** | 1.42x | 59.72x | 24.2 MB | 8.1 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
+| **[String Indexing (200k)](benchmarks/suite/09_string_indexing.rb)** | 85.32 ms | 109.81 ms | **94.08 ms** | 0.78x | 0.91x | 14.0 MB | 8.1 MB | `string_index(200000) = 15384` ✓ |
+| **[Dense Array Access (700k)](benchmarks/suite/10_dense_array_access.rb)** | 74.15 ms | 37.75 ms | **2.28 ms** | 1.96x | 32.51x | 15.5 MB | 8.1 MB | `dense_array(200000,500000) = 90106384` ✓ |
+| **Geometric mean** | 1.00x | — | — | **1.43x** | **18.61x** | **19.3 MB** avg | **8.1 MB** avg | **10/10 match** |
 
-#### Cold-Start, Build & SHA-256 Cache Telemetry
+#### Cold start and cache telemetry
 
-| Execution Mode | Command | Median Wall Time | Peak RSS Memory | Notes |
-| :--- | :--- | ---: | ---: | :--- |
-| **CRuby 3.2.3 Cold Start** | `ruby script.rb` | 96.09 ms | 20.5 MB | Standard Ruby VM initialization |
-| **RubyRust Bytecode VM** | `rubyrust run script.rb` | **4.80 ms** | **9.2 MB** | **20.0x faster** startup, zero external build step |
-| **RubyRust Cached Native CLI** | `rubyrust exec script.rb` | **5.80 ms** | **9.2 MB** | SHA-256 cache hit in `.rubyrust-cache/` (cold `rustc -O3` build: ~486–890 ms once) |
-| **Standalone AOT Native Binary** | `./script` | **2.43 ms** | **9.2 MB** | **39.5x faster** startup, zero runtime dependencies |
+| Execution mode | Median wall time | Peak RSS |
+| :--- | ---: | ---: |
+| CRuby | 39.57 ms | 14.0 MB |
+| RubyRust VM | 1.55 ms | 8.1 MB |
+| Cached AOT CLI | 1.99 ms | 8.1 MB |
+| Standalone AOT binary | 0.80 ms | 8.1 MB |
 
-> **Engineering Highlights in v0.2.0**:
-> - **Zero-Frame Inline `@ivar` Accessor Vtables (`MethodEntry::Getter` / `Setter`)**: Trivial `@ivar` getters and setters (including `attr_accessor` and `attr_reader`) execute directly inside `OpCode::CallMethod` without pushing or popping a `CallFrame`, propelling `RubyRust VM` past CRuby 3.2.3 on every single workload—including N-Body (`1.23x`) and OOP Particles (`1.13x`).
-> - **Zero-Closure Functional `Enumerable` Fusion**: Block combinators (`.map`, `.select`, `.reject`, `.count`, `.any?`, `.all?`) compile to inline bytecode and monomorphized Rust loops (fusing `(a..b).select { ... }.map { ... }` directly over integer ranges without materializing range arrays or heap closures), reaching **`50.21x` (`10.27 ms` vs `515.49 ms`)** on `08_functional_pipeline.rb`.
-> - **Zero-Allocation `Borrow<str>` Hash Specialization**: Insertion-ordered `RrHash<String, V>` and `VmHash` index string keys via `&str` without cloning `String` keys on lookup, containment, or in-place updates, while flow-sensitive `while idx < N` bounds proofs keep vocabulary arrays and frequency counters 100% unboxed.
+The VM reads string characters without allocating a character vector. The AOT string index helper now does the same; on the new string workload, a paired local measurement fell from 311.22 ms to 90.39 ms before the full suite was recorded. Dense array reads and writes also avoid unnecessary `Rc` clones when the receiver and index expressions are safe to borrow. The new workload timings above are the authoritative measurements for this machine; string indexing is still slightly slower than CRuby here.
 
 ---
 
@@ -100,7 +111,7 @@ flowchart LR
     Norm --> Infer["Fixed-Point Type + Flow-Sensitive Bounds Inference"]
     Infer --> Codegen["Type-Specializing Safe Rust Codegen"]
     Codegen --> Cache{"SHA-256 Merkle Cache (.rubyrust-cache)"}
-    Cache -- "Cache Hit (~6 ms)" --> Bin["Standalone Native Binary"]
+    Cache -- "Cache Hit" --> Bin["Standalone Native Binary"]
     Cache -- "Cache Miss" --> Rustc["rustc -O3 -C target-cpu=native"]
     Rustc --> Bin
 ```
@@ -205,16 +216,16 @@ Functions:
 
 ## Reproducing the Benchmarks & Regenerating GIFs
 
-Nothing in `docs/assets/` is hand-drawn or mocked. Anyone can re-run the 8-workload benchmark suite and regenerate all four animated GIFs on their own hardware:
+Nothing in `docs/assets/` is hand-drawn or mocked. Anyone can re-run the 10-workload benchmark suite and regenerate all five animated GIFs on their own hardware:
 
 ```bash
 # 1. Run CRuby parity, P2 regression & v0.2 feature test suites
 cargo test --release --all-targets
 
-# 2. Run the 8-workload benchmark suite (writes benchmarks/results/latest.json & latest.md)
+# 2. Run the 10-workload benchmark suite (writes benchmarks/results/latest.json & latest.md)
 ./target/release/rubyrust bench --runs 5
 
-# 3. Regenerate all 4 animated GIFs in docs/assets/ directly from latest.json (requires Pillow)
+# 3. Regenerate all 5 animated GIFs in docs/assets/ directly from latest.json (requires Pillow)
 python3 scripts/generate_benchmark_gifs.py
 ```
 
@@ -255,7 +266,7 @@ RubyRust/
 │   ├── bench.rs                       # Multi-engine benchmark harness & JSON/Markdown telemetry writer
 │   └── main.rs                        # CLI entrypoint (run, -e, repl, exec, build, transpile, disasm, check, bench)
 ├── benchmarks/
-│   ├── suite/                         # 8 unmodified Ruby benchmark scripts (.rb)
+│   ├── suite/                         # 10 unmodified Ruby benchmark scripts (.rb)
 │   └── results/                       # Real measured JSON & Markdown telemetry
 ├── examples/                          # Example Ruby programs (Vector3, Collatz, ASCII Sphere Raycaster)
 ├── scripts/generate_benchmark_gifs.py # Reproducible Pillow renderer for animated benchmark GIFs

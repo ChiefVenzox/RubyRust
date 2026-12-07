@@ -83,6 +83,19 @@ puts s[-5]
 }
 
 #[test]
+fn test_string_index_parity() {
+    let src = r#"
+s = "Aé🙂Z"
+i = 1
+puts s[i]
+puts s[i + 1]
+puts s[-1]
+puts s[-4]
+"#;
+    assert_all_engines_match("unicode_string_indices", src);
+}
+
+#[test]
 fn test_implicit_returns_and_recursion() {
     let src = r#"
 def fib_branch(n)

@@ -2792,9 +2792,12 @@ fn rb_clock_monotonic() -> f64 {
 }
 
 fn rb_str_index(s: &str, idx: i64) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let ridx = if idx < 0 { (chars.len() as i64 + idx) as usize } else { idx as usize };
-    chars.get(ridx).map(|c| c.to_string()).unwrap_or_default()
+    let ch = if idx >= 0 {
+        s.chars().nth(idx as usize)
+    } else {
+        s.chars().rev().nth((idx.unsigned_abs() - 1) as usize)
+    };
+    ch.map(|c| c.to_string()).unwrap_or_default()
 }
 
 fn rr_neg(v: RrVal) -> RrVal {

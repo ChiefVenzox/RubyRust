@@ -425,6 +425,8 @@ fn pretty_title(stem: &str) -> String {
         "oop_particles" => "OOP Particles (2M Calls)".to_string(),
         "hash_frequency" => "Hash Analytics (600k Ops)".to_string(),
         "functional_pipeline" => "Enumerable Pipeline (1.8M)".to_string(),
+        "string_indexing" => "String Indexing (200k)".to_string(),
+        "dense_array_access" => "Dense Array Access (700k)".to_string(),
         other => other.replace('_', " "),
     }
 }

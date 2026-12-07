@@ -3,7 +3,7 @@
 Reproducible Real-Data Benchmark GIF Generator for RubyRust.
 
 Reads real benchmark measurements from `benchmarks/results/latest.json`
-(produced by `rubyrust bench`) and renders four high-DPI animated GIFs
+(produced by `rubyrust bench`) and renders five high-DPI animated GIFs
 into `docs/assets/` for the English README.
 """
 
@@ -242,7 +242,7 @@ def render_hero_live_race(data: dict) -> None:
 
 
 def render_terminal_bench_session(data: dict) -> None:
-    """GIF 2: Authentic CLI Session Recording of `rubyrust bench --runs 5`."""
+    """GIF 2: Animated rendering of `rubyrust bench` telemetry."""
     benches = data["benchmarks"]
     W = 960
     H = max(520, 405 + len(benches) * 20)
@@ -312,7 +312,7 @@ def render_terminal_bench_session(data: dict) -> None:
         dr.ellipse((28, 23, 40, 35), fill=(255, 95, 86))
         dr.ellipse((48, 23, 60, 35), fill=(255, 189, 46))
         dr.ellipse((68, 23, 80, 35), fill=(39, 201, 63))
-        dr.text((W // 2 - 115, 21), "rubyrust — benchmark suite (zsh)", font=f_win, fill=TEXT_MUTED)
+        dr.text((W // 2 - 115, 21), "rubyrust — benchmark suite", font=f_win, fill=TEXT_MUTED)
         return im, dr
 
     # Phase 1: Typing command
@@ -554,6 +554,66 @@ def render_memory_and_startup(data: dict) -> None:
     save_gif(frames, durations, ASSETS_DIR / "memory-and-pipeline.gif")
 
 
+def render_new_workloads(data: dict) -> None:
+    """GIF 5: Measured execution times for the two new performance workloads."""
+    ids = ("09_string_indexing", "10_dense_array_access")
+    benches = {b["id"]: b for b in data["benchmarks"]}
+    missing = [bench_id for bench_id in ids if bench_id not in benches]
+    if missing:
+        raise ValueError(f"Missing new benchmark measurements: {', '.join(missing)}")
+
+    W, H = 960, 430
+    f_title = load_font(False, True, 22)
+    f_sub = load_font(True, False, 12)
+    f_label = load_font(False, True, 16)
+    f_mono = load_font(True, False, 12)
+    f_value = load_font(True, True, 13)
+    frames: list[Image.Image] = []
+    durations: list[int] = []
+
+    for step in range(25):
+        progress = ease_out_cubic(step / 24)
+        img = Image.new("RGB", (W, H), BG_OUTER)
+        d = ImageDraw.Draw(img)
+        d.rounded_rectangle((12, 12, W - 12, H - 12), radius=14, fill=BG_CARD, outline=BORDER)
+        d.text((32, 26), "New Workloads: String and Array Access", font=f_title, fill=TEXT_MAIN)
+        d.text(
+            (32, 59),
+            f"Measured median time over {data['runs_per_engine']} runs • shorter bars are faster • identical stdout",
+            font=f_sub,
+            fill=TEXT_MUTED,
+        )
+
+        for n, bench_id in enumerate(ids):
+            b = benches[bench_id]
+            top = 91 + n * 158
+            d.rounded_rectangle((28, top, W - 28, top + 144), radius=10, fill=BG_PANEL, outline=BORDER)
+            d.text((45, top + 12), b["title"], font=f_label, fill=TEXT_MAIN)
+            d.text((45, top + 41), b["output_preview"], font=f_mono, fill=TEXT_DIM)
+
+            max_ms = max(b[engine]["median_ms"] for engine in ("cruby", "vm", "aot"))
+            for row, (engine, label, color, label_color) in enumerate(
+                (
+                    ("cruby", "CRuby", RUBY_RED, (251, 113, 133)),
+                    ("vm", "RR-VM", VM_CYAN, VM_BRIGHT),
+                    ("aot", "RR-AOT", AOT_GREEN, AOT_BRIGHT),
+                )
+            ):
+                y = top + 65 + row * 24
+                d.text((45, y - 3), label, font=f_value, fill=label_color)
+                x0, width = 145, 600
+                d.rounded_rectangle((x0, y, x0 + width, y + 12), radius=4, fill=BG_TRACK)
+                bar_width = int(width * b[engine]["median_ms"] / max_ms * progress)
+                if bar_width >= 5:
+                    d.rounded_rectangle((x0, y, x0 + bar_width, y + 12), radius=4, fill=color)
+                d.text((x0 + width + 14, y - 3), fmt_ms(b[engine]["median_ms"]), font=f_value, fill=label_color)
+
+        frames.append(img)
+        durations.append(3200 if step == 24 else 75)
+
+    save_gif(frames, durations, ASSETS_DIR / "new-benchmarks.gif")
+
+
 def main() -> None:
     if not JSON_PATH.exists():
         raise SystemExit(f"Error: {JSON_PATH} not found. Run `./target/release/rubyrust bench` first.")
@@ -564,6 +624,7 @@ def main() -> None:
     render_terminal_bench_session(data)
     render_speedup_breakdown(data)
     render_memory_and_startup(data)
+    render_new_workloads(data)
     print("All benchmark GIFs generated successfully!")
 
 
