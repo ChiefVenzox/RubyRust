@@ -8,14 +8,14 @@
 
 | Workload | CRuby (median) | RubyRust VM | RubyRust AOT | VM Speedup | AOT Speedup | CRuby RSS | AOT RSS | Verified Output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
-| **Fibonacci(35) Recursive** | 892.75 ms | 600.67 ms | **26.27 ms** | **1.49x** | **33.99x** | 14.0 MB | 8.1 MB | `fib(35) = 9227465` ✓ |
-| **Mandelbrot 400x400** | 2038.15 ms | 1200.41 ms | **49.41 ms** | **1.70x** | **41.25x** | 14.0 MB | 8.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **Prime Sieve (5,000,000)** | 402.17 ms | 295.92 ms | **17.77 ms** | **1.36x** | **22.63x** | 52.1 MB | 8.1 MB | `primes(<=5000000) = 348513` ✓ |
-| **N-Body Physics (200k)** | 1268.85 ms | 937.32 ms | **33.66 ms** | **1.35x** | **37.69x** | 14.2 MB | 8.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **Quicksort (250k Ints)** | 303.18 ms | 203.14 ms | **28.18 ms** | **1.49x** | **10.76x** | 15.9 MB | 8.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **OOP Particles (2M Calls)** | 350.50 ms | 281.42 ms | **7.13 ms** | **1.25x** | **49.15x** | 14.8 MB | 8.1 MB | `particles_ke = 2485841.4837` ✓ |
-| **Hash Analytics (600k Ops)** | 103.94 ms | 54.60 ms | **23.21 ms** | **1.90x** | **4.48x** | 14.1 MB | 8.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
-| **Enumerable Pipeline (1.8M)** | 214.48 ms | 150.57 ms | **3.59 ms** | **1.42x** | **59.72x** | 24.2 MB | 8.1 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
-| **String Indexing (200k)** | 85.32 ms | 109.81 ms | **94.08 ms** | **0.78x** | **0.91x** | 14.0 MB | 8.1 MB | `string_index(200000) = 15384` ✓ |
-| **Dense Array Access (700k)** | 74.15 ms | 37.75 ms | **2.28 ms** | **1.96x** | **32.51x** | 15.5 MB | 8.1 MB | `dense_array(200000,500000) = 90106384` ✓ |
-| **Geometric Mean** | **1.00x** | — | — | **1.43x** | **18.61x** | — | — | **100% Match** |
+| **Fibonacci(35) Recursive** | 862.02 ms | 628.31 ms | **26.80 ms** | **1.37x** | **32.16x** | 13.9 MB | 8.1 MB | `fib(35) = 9227465` ✓ |
+| **Mandelbrot 400x400** | 2038.49 ms | 1207.56 ms | **47.64 ms** | **1.69x** | **42.79x** | 13.9 MB | 8.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **Prime Sieve (5,000,000)** | 370.93 ms | 316.14 ms | **21.23 ms** | **1.17x** | **17.47x** | 51.9 MB | 8.1 MB | `primes(<=5000000) = 348513` ✓ |
+| **N-Body Physics (200k)** | 1304.23 ms | 911.20 ms | **31.83 ms** | **1.43x** | **40.98x** | 14.1 MB | 8.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **Quicksort (250k Ints)** | 280.30 ms | 189.20 ms | **24.95 ms** | **1.48x** | **11.24x** | 15.8 MB | 8.1 MB | `quicksort(250k) = 1074856771` ✓ |
+| **OOP Particles (2M Calls)** | 341.99 ms | 294.17 ms | **7.52 ms** | **1.16x** | **45.45x** | 14.6 MB | 8.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **Hash Analytics (600k Ops)** | 93.96 ms | 53.10 ms | **22.80 ms** | **1.77x** | **4.12x** | 14.0 MB | 8.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
+| **Enumerable Pipeline (1.8M)** | 212.81 ms | 142.47 ms | **3.72 ms** | **1.49x** | **57.28x** | 23.9 MB | 8.1 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
+| **String Indexing (200k)** | 80.71 ms | 41.21 ms | **6.50 ms** | **1.96x** | **12.42x** | 13.9 MB | 8.1 MB | `string_index(200000) = 15384` ✓ |
+| **Dense Array Access (700k)** | 67.77 ms | 35.89 ms | **2.28 ms** | **1.89x** | **29.69x** | 15.4 MB | 8.1 MB | `dense_array(200000,500000) = 90106384` ✓ |
+| **Geometric Mean** | **1.00x** | — | — | **1.52x** | **23.13x** | — | — | **100% Match** |

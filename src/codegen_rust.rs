@@ -972,6 +972,23 @@ impl<'a> RustCodegen<'a> {
                     }
                     Ty::Str => {
                         let icode = self.emit_expr_coerced(index, &Ty::Int, ctx)?;
+                        if is_pure_integer_index(index) {
+                            if let Expr::Var(name) = object.as_ref() {
+                                if self.runtime_consts.contains(name) {
+                                    return Ok(format!(
+                                        "C_{}.with(|c| rb_str_index(c.borrow().as_ref().unwrap(), {}))",
+                                        sanitize(name), icode
+                                    ));
+                                }
+                                if ctx.locals.get(name) == Some(&Ty::Str) {
+                                    return Ok(format!(
+                                        "rb_str_index(&v_{}, {})",
+                                        sanitize(name),
+                                        icode
+                                    ));
+                                }
+                            }
+                        }
                         Ok(format!("rb_str_index(&{}, {})", ocode, icode))
                     }
                     _ => {
@@ -1353,6 +1370,44 @@ impl<'a> RustCodegen<'a> {
             let lc = self.emit_expr(left, ctx)?;
             let rc = self.emit_expr(right, ctx)?;
             return Ok(format!("{}.repeat(({}).max(0) as usize)", lc, rc));
+        }
+
+        // Comparing one indexed character with a one-character literal does not
+        // need to allocate either temporary String.
+        if matches!(op, BinOp::Eq | BinOp::NotEq) {
+            if let (Expr::Index { object, index }, Expr::Str(literal)) = (left, right) {
+                let mut chars = literal.chars();
+                if let Some(ch) = chars.next() {
+                    if chars.next().is_none()
+                        && self.env.expr_ty(object, ctx.locals, ctx.current_class) == Ty::Str
+                    {
+                        let idx_code = self.emit_expr_coerced(index, &Ty::Int, ctx)?;
+                        let lookup = if is_pure_integer_index(index) {
+                            match object.as_ref() {
+                                Expr::Var(name) if self.runtime_consts.contains(name) => format!(
+                                    "C_{}.with(|c| rb_str_char_at(c.borrow().as_ref().unwrap(), {}))",
+                                    sanitize(name), idx_code
+                                ),
+                                Expr::Var(name) if ctx.locals.get(name) == Some(&Ty::Str) => {
+                                    format!("rb_str_char_at(&v_{}, {})", sanitize(name), idx_code)
+                                }
+                                _ => format!(
+                                    "rb_str_char_at(&{}, {})",
+                                    self.emit_expr(object, ctx)?, idx_code
+                                ),
+                            }
+                        } else {
+                            format!(
+                                "rb_str_char_at(&{}, {})",
+                                self.emit_expr(object, ctx)?,
+                                idx_code
+                            )
+                        };
+                        let cmp = if op == BinOp::Eq { "==" } else { "!=" };
+                        return Ok(format!("({} {} Some({:?}))", lookup, cmp, ch));
+                    }
+                }
+            }
         }
 
         // Pure integer fast-path (including Nullable(Int) arithmetic which unwraps or raises TypeError)
@@ -1776,6 +1831,27 @@ fn is_simple_expr(expr: &Expr) -> bool {
         expr,
         Expr::Var(_) | Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Nil | Expr::Str(_)
     )
+}
+
+// Integer arithmetic cannot reassign a String while its index is evaluated.
+fn is_pure_integer_index(expr: &Expr) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Var(_) => true,
+        Expr::Unary { expr, .. } => is_pure_integer_index(expr),
+        Expr::Binary { left, right, .. } => {
+            is_pure_integer_index(left) && is_pure_integer_index(right)
+        }
+        Expr::Ternary {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            is_pure_integer_index(cond)
+                && is_pure_integer_index(then_expr)
+                && is_pure_integer_index(else_expr)
+        }
+        _ => false,
+    }
 }
 
 fn rust_ty(ty: &Ty) -> String {
@@ -2791,13 +2867,24 @@ fn rb_clock_monotonic() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
-fn rb_str_index(s: &str, idx: i64) -> String {
-    let ch = if idx >= 0 {
+fn rb_str_char_at(s: &str, idx: i64) -> Option<char> {
+    if s.is_ascii() {
+        let offset = if idx >= 0 {
+            usize::try_from(idx).ok()?
+        } else {
+            s.len().checked_sub(usize::try_from(idx.unsigned_abs()).ok()?)?
+        };
+        return s.as_bytes().get(offset).map(|&byte| byte as char);
+    }
+    if idx >= 0 {
         s.chars().nth(idx as usize)
     } else {
         s.chars().rev().nth((idx.unsigned_abs() - 1) as usize)
-    };
-    ch.map(|c| c.to_string()).unwrap_or_default()
+    }
+}
+
+fn rb_str_index(s: &str, idx: i64) -> String {
+    rb_str_char_at(s, idx).map(|c| c.to_string()).unwrap_or_default()
 }
 
 fn rr_neg(v: RrVal) -> RrVal {

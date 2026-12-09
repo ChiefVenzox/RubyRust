@@ -91,6 +91,16 @@ puts s[i]
 puts s[i + 1]
 puts s[-1]
 puts s[-4]
+puts(s[i] == "é")
+puts(s[-2] == "🙂")
+puts(s[-1] != "🙂")
+puts(s[99] == "Z")
+a = "abc"
+puts(a[0] == "a")
+puts(a[-1] == "c")
+puts(a[3] != "a")
+puts(a[-4] == "a")
+puts(a[-9223372036854775807 - 1] == "a")
 "#;
     assert_all_engines_match("unicode_string_indices", src);
 }

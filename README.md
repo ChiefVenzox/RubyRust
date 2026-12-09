@@ -13,7 +13,7 @@
   <a href="https://github.com/ChiefVenzox/RubyRust/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-8B5CF6" alt="v0.2.0 Release" /></a>
   <img src="https://img.shields.io/badge/rust-1.75%2B%20(zero%20deps)-F74C00?logo=rust" alt="Rust Zero Dependencies" />
   <img src="https://img.shields.io/badge/parity-CRuby%203.2%20verified-CC342D?logo=ruby" alt="CRuby Parity Verified" />
-  <img src="https://img.shields.io/badge/AOT%20GeoMean-18.61x%20faster-10B981" alt="18.61x AOT geometric mean speedup" />
+  <img src="https://img.shields.io/badge/AOT%20GeoMean-23.13x%20faster-10B981" alt="23.13x AOT geometric mean speedup" />
   <img src="https://img.shields.io/badge/unsafe%20blocks-0-brightgreen" alt="Zero Unsafe Rust" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </p>
@@ -22,8 +22,8 @@
 
 **RubyRust** (`rubyrust`) is a dual-engine Ruby execution and compilation toolchain written from scratch in **100% safe, zero-dependency Rust**. It runs standard `.rb` programs and inline `-e` snippets through two complementary execution engines verified bit-for-bit against **CRuby**:
 
-1. **`rubyrust run` / `rubyrust -e` / `rubyrust repl` — Bytecode VM**: Compiles Ruby source to compact register and stack bytecode and executes it without a native compilation step. On the measured suite, the VM beats CRuby 3.2.3 on **9/10 workloads**, with a **1.43x geometric mean speedup**.
-2. **`rubyrust build` / `rubyrust exec` / `rubyrust --aot -e` — Native AOT compiler**: Infers types across Ruby functions, arrays, hashes, pipelines, and classes, then emits safe Rust compiled with `rustc -O3 -C target-cpu=native`. Its SHA-256 cache avoids recompilation on a hit. On the measured suite, AOT beats CRuby 3.2.3 on **9/10 workloads**, with an **18.61x geometric mean speedup**.
+1. **`rubyrust run` / `rubyrust -e` / `rubyrust repl` — Bytecode VM**: Compiles Ruby source to compact register and stack bytecode and executes it without a native compilation step. On the measured suite, the VM beats CRuby 3.2.3 on **10/10 workloads**, with a **1.52x geometric mean speedup**.
+2. **`rubyrust build` / `rubyrust exec` / `rubyrust --aot -e` — Native AOT compiler**: Infers types across Ruby functions, arrays, hashes, pipelines, and classes, then emits safe Rust compiled with `rustc -O3 -C target-cpu=native`. Its SHA-256 cache avoids recompilation on a hit. On the measured suite, AOT beats CRuby 3.2.3 on **10/10 workloads**, with a measured **23.13x geometric mean speedup**.
 
 ---
 
@@ -71,28 +71,28 @@ The new [string indexing](benchmarks/suite/09_string_indexing.rb) workload makes
 
 | Workload | CRuby | VM | AOT | VM speed | AOT speed | CRuby RSS | AOT RSS | Verified output |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
-| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 892.75 ms | 600.67 ms | **26.27 ms** | 1.49x | 33.99x | 14.0 MB | 8.1 MB | `fib(35) = 9227465` ✓ |
-| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,038.15 ms | 1,200.41 ms | **49.41 ms** | 1.70x | 41.25x | 14.0 MB | 8.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
-| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 402.17 ms | 295.92 ms | **17.77 ms** | 1.36x | 22.63x | 52.1 MB | 8.1 MB | `primes(<=5000000) = 348513` ✓ |
-| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 1,268.85 ms | 937.32 ms | **33.66 ms** | 1.35x | 37.69x | 14.2 MB | 8.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
-| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 303.18 ms | 203.14 ms | **28.18 ms** | 1.49x | 10.76x | 15.9 MB | 8.1 MB | `quicksort(250k) = 1074856771` ✓ |
-| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 350.50 ms | 281.42 ms | **7.13 ms** | 1.25x | 49.15x | 14.8 MB | 8.1 MB | `particles_ke = 2485841.4837` ✓ |
-| **[Hash Analytics (600k Ops)](benchmarks/suite/07_hash_frequency.rb)** | 103.94 ms | 54.60 ms | **23.21 ms** | 1.90x | 4.48x | 14.1 MB | 8.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
-| **[Enumerable Pipeline (1.8M)](benchmarks/suite/08_functional_pipeline.rb)** | 214.48 ms | 150.57 ms | **3.59 ms** | 1.42x | 59.72x | 24.2 MB | 8.1 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
-| **[String Indexing (200k)](benchmarks/suite/09_string_indexing.rb)** | 85.32 ms | 109.81 ms | **94.08 ms** | 0.78x | 0.91x | 14.0 MB | 8.1 MB | `string_index(200000) = 15384` ✓ |
-| **[Dense Array Access (700k)](benchmarks/suite/10_dense_array_access.rb)** | 74.15 ms | 37.75 ms | **2.28 ms** | 1.96x | 32.51x | 15.5 MB | 8.1 MB | `dense_array(200000,500000) = 90106384` ✓ |
-| **Geometric mean** | 1.00x | — | — | **1.43x** | **18.61x** | **19.3 MB** avg | **8.1 MB** avg | **10/10 match** |
+| **[Fibonacci(35) Recursive](benchmarks/suite/01_fibonacci_recursive.rb)** | 862.02 ms | 628.31 ms | **26.80 ms** | 1.37x | 32.16x | 13.9 MB | 8.1 MB | `fib(35) = 9227465` ✓ |
+| **[Mandelbrot 400x400](benchmarks/suite/02_mandelbrot_fractal.rb)** | 2,038.49 ms | 1,207.56 ms | **47.64 ms** | 1.69x | 42.79x | 13.9 MB | 8.1 MB | `mandelbrot(400x400) = 16572474` ✓ |
+| **[Prime Sieve (5,000,000)](benchmarks/suite/03_prime_sieve.rb)** | 370.93 ms | 316.14 ms | **21.23 ms** | 1.17x | 17.47x | 51.9 MB | 8.1 MB | `primes(<=5000000) = 348513` ✓ |
+| **[N-Body Physics (200k)](benchmarks/suite/04_nbody_simulation.rb)** | 1,304.23 ms | 911.20 ms | **31.83 ms** | 1.43x | 40.98x | 14.1 MB | 8.1 MB | `nbody = -0.169075164 -> -0.169083713` ✓ |
+| **[Quicksort (250k Ints)](benchmarks/suite/05_quicksort_array.rb)** | 280.30 ms | 189.20 ms | **24.95 ms** | 1.48x | 11.24x | 15.8 MB | 8.1 MB | `quicksort(250k) = 1074856771` ✓ |
+| **[OOP Particles (2M Calls)](benchmarks/suite/06_oop_particles.rb)** | 341.99 ms | 294.17 ms | **7.52 ms** | 1.16x | 45.45x | 14.6 MB | 8.1 MB | `particles_ke = 2485841.4837` ✓ |
+| **[Hash Analytics (600k Ops)](benchmarks/suite/07_hash_frequency.rb)** | 93.96 ms | 53.10 ms | **22.80 ms** | 1.77x | 4.12x | 14.0 MB | 8.1 MB | `unique=2048 top=213 hits=300000 score=731072` ✓ |
+| **[Enumerable Pipeline (1.8M)](benchmarks/suite/08_functional_pipeline.rb)** | 212.81 ms | 142.47 ms | **3.72 ms** | 1.49x | 57.28x | 23.9 MB | 8.1 MB | `pipeline_rounds=12 span=150000 checksum=1615174391` ✓ |
+| **[String Indexing (200k)](benchmarks/suite/09_string_indexing.rb)** | 80.71 ms | 41.21 ms | **6.50 ms** | 1.96x | 12.42x | 13.9 MB | 8.1 MB | `string_index(200000) = 15384` ✓ |
+| **[Dense Array Access (700k)](benchmarks/suite/10_dense_array_access.rb)** | 67.77 ms | 35.89 ms | **2.28 ms** | 1.89x | 29.69x | 15.4 MB | 8.1 MB | `dense_array(200000,500000) = 90106384` ✓ |
+| **Geometric mean** | 1.00x | — | — | **1.52x** | **23.13x** | **19.1 MB** avg | **8.1 MB** avg | **10/10 match** |
 
 #### Cold start and cache telemetry
 
 | Execution mode | Median wall time | Peak RSS |
 | :--- | ---: | ---: |
-| CRuby | 39.57 ms | 14.0 MB |
-| RubyRust VM | 1.55 ms | 8.1 MB |
-| Cached AOT CLI | 1.99 ms | 8.1 MB |
-| Standalone AOT binary | 0.80 ms | 8.1 MB |
+| CRuby | 39.78 ms | 13.9 MB |
+| RubyRust VM | 1.56 ms | 8.1 MB |
+| Cached AOT CLI | 1.98 ms | 8.1 MB |
+| Standalone AOT binary | 0.78 ms | 8.1 MB |
 
-The VM reads string characters without allocating a character vector. The AOT string index helper now does the same; on the new string workload, a paired local measurement fell from 311.22 ms to 90.39 ms before the full suite was recorded. Dense array reads and writes also avoid unnecessary `Rc` clones when the receiver and index expressions are safe to borrow. The new workload timings above are the authoritative measurements for this machine; string indexing is still slightly slower than CRuby here.
+The VM and AOT string index helpers use direct byte lookup for ASCII and character iteration for Unicode. AOT also borrows string receivers for side-effect-free indexes and compares an indexed character directly with a one-character literal. In a paired local process measurement, the AOT string workload fell from 78.91 ms to 9.50 ms with identical output. Dense array reads and writes avoid unnecessary `Rc` clones when the receiver and index expressions are safe to borrow. The table above contains the full-suite measurements for this machine.
 
 ---
 

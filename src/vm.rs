@@ -1743,6 +1743,15 @@ fn resolve_index(len: usize, idx: i64) -> usize {
 
 #[inline]
 fn string_char_at(s: &str, idx: i64) -> Option<char> {
+    if s.is_ascii() {
+        let offset = if idx >= 0 {
+            usize::try_from(idx).ok()?
+        } else {
+            s.len()
+                .checked_sub(usize::try_from(idx.unsigned_abs()).ok()?)?
+        };
+        return s.as_bytes().get(offset).map(|&byte| byte as char);
+    }
     if idx >= 0 {
         s.chars().nth(idx as usize)
     } else {
